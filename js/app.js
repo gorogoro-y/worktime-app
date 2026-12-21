@@ -818,8 +818,8 @@ function renderCopyTab() {
     </div>
   `;
 
-  document.getElementById('btn-copy-work').onclick = () => copyText(buildSystemTsv('work'), '入力システム労働');
-  document.getElementById('btn-copy-bind').onclick = () => copyText(buildSystemTsv('bind'), '入力システム拘束');
+  document.getElementById('btn-copy-work').onclick = () => copyText(buildSystemTsv('work'), `入力システム労働（1〜${calc.daysInMonth}日見出し付）`);
+  document.getElementById('btn-copy-bind').onclick = () => copyText(buildSystemTsv('bind'), `入力システム拘束（1〜${calc.daysInMonth}日見出し付）`);
   document.getElementById('sel-copy-fmt').onchange = (e) => { ui.copyFormat = e.target.value; render(); };
   document.getElementById('chk-copy-names').onchange = (e) => { ui.copyIncludeNames = e.target.checked; render(); };
   document.getElementById('btn-prev-work').onclick = () => { ui.copyPreview = 'work'; render(); };
