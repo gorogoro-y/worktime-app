@@ -153,6 +153,15 @@ function renderMonthSelector() {
 
 function render() {
   if (!store.state) return;
+
+  // 再描画前のスクロール位置（ウィンドウ＆テーブル内）を保持
+  const winX = window.scrollX;
+  const winY = window.scrollY;
+  const prevScrolls = Array.from(mainContent.querySelectorAll('.table-wrap')).map((el) => ({
+    top: el.scrollTop,
+    left: el.scrollLeft,
+  }));
+
   updateBadges();
   renderMonthSelector();
 
@@ -166,6 +175,16 @@ function render() {
   else if (ui.tab === 'interval') renderIntervalTab();
   else if (ui.tab === 'courses') renderCoursesTab();
   else if (ui.tab === 'masters') renderMastersTab();
+
+  // 再描画後にスクロール位置を復元
+  const nextWraps = mainContent.querySelectorAll('.table-wrap');
+  nextWraps.forEach((el, idx) => {
+    if (prevScrolls[idx]) {
+      el.scrollTop = prevScrolls[idx].top;
+      el.scrollLeft = prevScrolls[idx].left;
+    }
+  });
+  window.scrollTo(winX, winY);
 }
 
 // ============================================================
@@ -487,18 +506,25 @@ function renderDailyInput() {
     }
   });
 
-  // Enterキーで次の同じ列（または右隣）の入力欄にフォーカス移動
+  // Enterキーで次の同じ列の入力欄にフォーカス移動（スクロールは飛ばさない）
   tbody.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || e.target.tagName !== 'INPUT') return;
     const field = e.target.dataset.field;
     if (field === 'end2' || field === 'end3') {
       e.preventDefault();
+      const curStaff = e.target.dataset.staff;
+      const beforeInputs = Array.from(document.querySelectorAll(`#daily-tbody input[data-field="${field}"]`));
+      const curIdx = beforeInputs.findIndex((i) => i.dataset.staff === curStaff);
+      const nextStaff = curIdx >= 0 && curIdx + 1 < beforeInputs.length ? beforeInputs[curIdx + 1].dataset.staff : null;
+
       e.target.dispatchEvent(new Event('change', { bubbles: true }));
-      const inputs = Array.from(document.querySelectorAll(`#daily-tbody input[data-field="${field}"]`));
-      const curIdx = inputs.findIndex((i) => i.dataset.staff === e.target.dataset.staff);
-      if (curIdx >= 0 && curIdx + 1 < inputs.length) {
-        inputs[curIdx + 1].focus();
-        inputs[curIdx + 1].select();
+
+      if (nextStaff) {
+        const nextInput = document.querySelector(`#daily-tbody input[data-field="${field}"][data-staff="${nextStaff}"]`);
+        if (nextInput) {
+          nextInput.focus({ preventScroll: true });
+          nextInput.select();
+        }
       }
     }
   });
@@ -2043,7 +2069,13 @@ btnLogout.onclick = async () => {
   await logoutGoogle();
 };
 
-store.subscribe(() => render());
+store.subscribe((_, reason) => {
+  if (reason === 'status') {
+    updateBadges();
+  } else {
+    render();
+  }
+});
 
 async function boot() {
   if (!isFirebaseConfigured()) {

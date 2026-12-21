@@ -23,8 +23,8 @@ export class AppStore {
     return () => this.listeners.delete(fn);
   }
 
-  emit() {
-    for (const fn of this.listeners) fn(this);
+  emit(reason = 'data') {
+    for (const fn of this.listeners) fn(this, reason);
   }
 
   createEmptyState() {
@@ -192,7 +192,7 @@ export class AppStore {
       this.saveStatus = 'error';
       this.lastError = err.message || '保存エラー';
     }
-    this.emit();
+    this.emit('status');
   }
 
   async resetToSeed() {
