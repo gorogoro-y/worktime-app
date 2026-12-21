@@ -506,26 +506,23 @@ function renderDailyInput() {
     }
   });
 
-  // Enterキーで次の同じ列の入力欄にフォーカス移動（スクロールは飛ばさない）
+  // Enterキー: 2便退社→隣の3便退社へ移動、3便退社→確定のみ（移動しない）
   tbody.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || e.target.tagName !== 'INPUT') return;
     const field = e.target.dataset.field;
-    if (field === 'end2' || field === 'end3') {
+    if (field === 'end2') {
       e.preventDefault();
       const curStaff = e.target.dataset.staff;
-      const beforeInputs = Array.from(document.querySelectorAll(`#daily-tbody input[data-field="${field}"]`));
-      const curIdx = beforeInputs.findIndex((i) => i.dataset.staff === curStaff);
-      const nextStaff = curIdx >= 0 && curIdx + 1 < beforeInputs.length ? beforeInputs[curIdx + 1].dataset.staff : null;
-
       e.target.dispatchEvent(new Event('change', { bubbles: true }));
-
-      if (nextStaff) {
-        const nextInput = document.querySelector(`#daily-tbody input[data-field="${field}"][data-staff="${nextStaff}"]`);
-        if (nextInput) {
-          nextInput.focus({ preventScroll: true });
-          nextInput.select();
-        }
+      const nextInput = document.querySelector(`#daily-tbody input[data-field="end3"][data-staff="${curStaff}"]`);
+      if (nextInput) {
+        nextInput.focus({ preventScroll: true });
+        nextInput.select();
       }
+    } else if (field === 'end3') {
+      e.preventDefault();
+      e.target.dispatchEvent(new Event('change', { bubbles: true }));
+      e.target.blur();
     }
   });
 }
