@@ -36,6 +36,7 @@ export class AppStore {
       version: 1,
       staff: [],
       courseOrder: [],
+      courseSettings: {},
       startTimes: { '1': {}, '2': {}, '3': {}, '4': {} },
       prevMonthAvg: {},
       eligibleCoursesRef: [],
@@ -77,6 +78,7 @@ export class AppStore {
           version: 1,
           staff: masters.staff || [],
           courseOrder: masters.courseOrder || [],
+          courseSettings: masters.courseSettings || {},
           startTimes: masters.startTimes || { '1': {}, '2': {}, '3': {}, '4': {} },
           prevMonthAvg: masters.prevMonthAvg || {},
           eligibleCoursesRef: masters.eligibleCoursesRef || [],
@@ -127,17 +129,18 @@ export class AppStore {
         shifts: {},
         records: {},
       };
-      if (!this.state.monthList) this.state.monthList = [];
-      if (!this.state.monthList.includes(ym)) {
-        this.state.monthList.push(ym);
-        this.state.monthList.sort();
-      }
-      this.scheduleSave(ym);
     }
   }
 
   mutate(updater, changedMonthKey = null) {
     updater(this.state);
+    if (changedMonthKey) {
+      if (!this.state.monthList) this.state.monthList = [];
+      if (!this.state.monthList.includes(changedMonthKey)) {
+        this.state.monthList.push(changedMonthKey);
+        this.state.monthList.sort();
+      }
+    }
     this.saveStatus = 'saving';
     this.emit();
     this.scheduleSave(changedMonthKey);
@@ -162,6 +165,7 @@ export class AppStore {
           saveCloudDocument('app', 'masters', {
             staff: this.state.staff,
             courseOrder: this.state.courseOrder,
+            courseSettings: this.state.courseSettings || {},
             startTimes: this.state.startTimes,
             prevMonthAvg: this.state.prevMonthAvg,
             eligibleCoursesRef: this.state.eligibleCoursesRef,

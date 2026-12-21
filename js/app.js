@@ -29,7 +29,10 @@ const ui = {
   copyPreview: 'work', // work | bind
   copyFormat: 'hms', // hms | hm
   copyIncludeNames: false,
-  intervalSubTab: 'daily', // daily | report
+  intervalSubTab: 'daily', // daily | report | pace | extra
+  paceSortBy: 'order', // order | workDiffAsc | workDiffDesc | finishDiffAsc | finishDiffDesc
+  washHideZero: true,
+  selectedOvertimeLabel: '',
   courseSource: 'prev', // prev | current
   masterSubTab: 'ref001', // ref001 | ref002 | staff | backup
   ref001Pattern: '1',
@@ -41,7 +44,8 @@ const authError = document.getElementById('auth-error');
 const btnGoogleLogin = document.getElementById('btn-google-login');
 const appShell = document.getElementById('app-shell');
 const selectMonth = document.getElementById('select-month');
-const btnAddMonth = document.getElementById('btn-add-month');
+const btnPrevMonth = document.getElementById('btn-prev-month');
+const btnNextMonth = document.getElementById('btn-next-month');
 const saveBadge = document.getElementById('save-badge');
 const modeBadge = document.getElementById('mode-badge');
 const btnLogout = document.getElementById('btn-logout');
@@ -72,10 +76,29 @@ function getActiveMonth() {
   return store.state.months[ui.ym];
 }
 
-function getActiveStaff() {
-  return (store.state.staff || [])
-    .filter((s) => s.active !== false)
-    .sort((a, b) => (a.order || 0) - (b.order || 0));
+function isStaffVisibleInMonth(st, ym) {
+  if (st.active === false) return false;
+  if (st.joinYm && ym < st.joinYm) return false;
+  if (st.leaveYm && ym > st.leaveYm) return false;
+  return true;
+}
+
+function isCourseIncluded(courseName) {
+  return store.state.courseSettings?.[courseName]?.includeInCoursePage !== false;
+}
+
+function getAllStaffSorted() {
+  return [...(store.state.staff || [])].sort((a, b) => (a.order || 0) - (b.order || 0));
+}
+
+function getActiveStaff(ym = ui.ym) {
+  return getAllStaffSorted().filter((s) => isStaffVisibleInMonth(s, ym));
+}
+
+function normalizeStaffOrders(staffArr) {
+  staffArr.forEach((s, i) => {
+    s.order = i + 1;
+  });
 }
 
 function computeCurrentMonth() {
@@ -83,7 +106,7 @@ function computeCurrentMonth() {
   return calcMonth({
     year: m.year,
     month: m.month,
-    staffList: getActiveStaff(),
+    staffList: getActiveStaff(ui.ym),
     dayPatterns: m.dayPatterns,
     prevMonthFinish: m.prevMonthFinish,
     shifts: m.shifts,
@@ -118,14 +141,14 @@ function updateBadges() {
   }
 }
 
+function shiftYearMonth(ym, deltaMonths) {
+  const [y, m] = ym.split('-').map(Number);
+  const dt = new Date(y, m - 1 + deltaMonths, 1);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+}
+
 function renderMonthSelector() {
-  const keys = Array.from(new Set([...(store.state.monthList || []), ...Object.keys(store.state.months || {})])).sort();
-  selectMonth.innerHTML = keys
-    .map((k) => {
-      const [y, m] = k.split('-');
-      return `<option value="${esc(k)}" ${k === ui.ym ? 'selected' : ''}>${y}年${Number(m)}月</option>`;
-    })
-    .join('');
+  selectMonth.value = ui.ym;
 }
 
 function render() {
@@ -300,8 +323,8 @@ function renderDailyInput() {
                 <input type="text" inputmode="numeric" data-action="rec" data-field="early3" data-staff="${esc(st.id)}" value="${esc(formatTimeForInput(rec.early3))}" placeholder="例 0:15" />
               </div>
               <div class="detail-field">
-                <label>時間外適用（メモ）</label>
-                <input type="text" data-action="rec-text" data-field="overtimeRule" data-staff="${esc(st.id)}" value="${esc(rec.overtimeRule || '')}" />
+                <label>時間外摘要（候補選択・自由入力）</label>
+                <input type="text" list="overtime-datalist" data-action="rec-text" data-field="overtimeRule" data-staff="${esc(st.id)}" value="${esc(rec.overtimeRule || '')}" placeholder="例 MTG / 運転訓練" />
               </div>
               ${ui.day === 1 ? `
               <div class="detail-field">
@@ -327,9 +350,17 @@ function renderDailyInput() {
     })
     .join('');
 
+  const overtimeSuggestions = Array.from(new Set([
+    '運転訓練', 'BH', 'シフト', '4t', 'MTG', '臨時', '事務所', 'マニュアル',
+    ...calc.overtimeSummary.map((x) => x.label).filter((l) => l && l !== '（摘要未入力）'),
+  ]));
+
   mainContent.innerHTML = `
     <datalist id="course-datalist">
       ${courseList.map((c) => `<option value="${esc(c)}"></option>`).join('')}
+    </datalist>
+    <datalist id="overtime-datalist">
+      ${overtimeSuggestions.map((o) => `<option value="${esc(o)}"></option>`).join('')}
     </datalist>
 
     <div class="toolbar">
@@ -551,14 +582,28 @@ function renderShiftsTab() {
 }
 
 function openShiftPasteDialog() {
+  const m = getActiveMonth();
+  const daysInMonth = getDaysInMonth(m.year, m.month);
+  const dayOptions = [];
+  for (let d = 1; d <= daysInMonth; d++) {
+    const wd = getWeekdayJa(m.year, m.month, d);
+    dayOptions.push(`<option value="${d}">${m.month}月${d}日 (${wd}) から</option>`);
+  }
+
   dialogTitle.textContent = 'シフト一括貼り付け（Excel / スプレッドシートから）';
   dialogBody.innerHTML = `
-    <p class="hint">スプレッドシートの「実績用シフト」から <strong>1日〜月末のコース領域（46名分）</strong> をコピーして下に貼り付けてください。1列目に氏名が入っている場合はチェックを入れてください。</p>
-    <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;">
-      <input type="checkbox" id="paste-has-name" checked />
-      1列目に氏名が含まれている（氏名で自動マッチ）
-    </label>
-    <textarea id="paste-textarea" rows="10" placeholder="谷口リーダー&#9;A&#9;P&#9;T&#9;..."></textarea>
+    <p class="hint">スプレッドシート等からコピーした範囲を下に貼り付けてください。<strong>指定した開始日から貼り付け列数分だけ</strong>上書きされ、それ以外の日付はそのまま残ります。</p>
+    <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;">
+      <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;">
+        貼り付け開始日:
+        <select id="paste-start-day">${dayOptions.join('')}</select>
+      </label>
+      <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;">
+        <input type="checkbox" id="paste-has-name" checked />
+        1列目に氏名が含まれている（氏名で自動マッチ）
+      </label>
+    </div>
+    <textarea id="paste-textarea" rows="10" placeholder="谷口リーダー&#9;A&#9;P&#9;T&#9;...&#10;（先頭行に「氏名  16日(水)  17日(木)...」を含めて貼り付けると開始日を自動判別します）"></textarea>
   `;
   dialogFooter.innerHTML = `
     <button class="btn" value="cancel">キャンセル</button>
@@ -566,16 +611,50 @@ function openShiftPasteDialog() {
   `;
   appDialog.showModal();
 
+  const startDaySelect = document.getElementById('paste-start-day');
+  const textarea = document.getElementById('paste-textarea');
+
+  // 先頭行に「16日(水)」等の日付見出しが含まれていたら開始日を自動セット
+  textarea.addEventListener('input', () => {
+    const firstLine = textarea.value.split(/\r?\n/).find((l) => l.trim() !== '');
+    if (!firstLine) return;
+    const cols = firstLine.split('\t');
+    for (let i = 0; i < Math.min(cols.length, 3); i++) {
+      const match = cols[i].trim().match(/^(\d{1,2})\s*日/);
+      if (match) {
+        const dNum = Number(match[1]);
+        if (dNum >= 1 && dNum <= daysInMonth) {
+          startDaySelect.value = String(dNum);
+          break;
+        }
+      }
+    }
+  });
+
   document.getElementById('btn-apply-paste').onclick = () => {
-    const raw = document.getElementById('paste-textarea').value;
+    const raw = textarea.value;
     const hasName = document.getElementById('paste-has-name').checked;
+    const startDay = Number(startDaySelect.value) || 1;
     const lines = raw.split(/\r?\n/).filter((l) => l.trim() !== '');
     const staff = getActiveStaff();
     const nameMap = new Map(staff.map((s) => [s.name.replace(/\s+/g, ''), s.id]));
 
+    // 先頭行がヘッダー行（「氏名」や「○日」など）なら自動スキップ
+    let dataLines = lines;
+    if (dataLines.length > 0) {
+      const firstCols = dataLines[0].split('\t').map((c) => c.trim());
+      const looksLikeHeader =
+        firstCols[0] === '氏名' ||
+        firstCols.some((c) => /^\d{1,2}\s*日/.test(c));
+      if (looksLikeHeader) {
+        dataLines = dataLines.slice(1);
+      }
+    }
+
     let applied = 0;
+    let maxDayWritten = startDay;
     store.mutate((s) => {
-      lines.forEach((line, rIdx) => {
+      dataLines.forEach((line, rIdx) => {
         const cols = line.split('\t');
         let sid = null;
         let offset = 0;
@@ -588,20 +667,20 @@ function openShiftPasteDialog() {
         }
         if (!sid) return;
         s.months[ui.ym].shifts[sid] = s.months[ui.ym].shifts[sid] || {};
-        for (let d = 1; d <= 31; d++) {
-          const cIdx = offset + d - 1;
-          if (cIdx < cols.length) {
-            const v = cols[cIdx].trim();
-            if (v) s.months[ui.ym].shifts[sid][String(d)] = v;
-            else delete s.months[ui.ym].shifts[sid][String(d)];
-          }
+        for (let cIdx = offset; cIdx < cols.length; cIdx++) {
+          const dayNum = startDay + (cIdx - offset);
+          if (dayNum > daysInMonth) break;
+          const v = cols[cIdx].trim();
+          if (v) s.months[ui.ym].shifts[sid][String(dayNum)] = v;
+          else delete s.months[ui.ym].shifts[sid][String(dayNum)];
+          if (dayNum > maxDayWritten) maxDayWritten = dayNum;
         }
         applied++;
       });
     }, ui.ym);
 
     appDialog.close();
-    showToast(`${applied}名分のシフトを反映しました`);
+    showToast(`${applied}名分のシフト（${startDay}日〜${maxDayWritten}日）を反映しました`);
   };
 }
 
@@ -718,14 +797,40 @@ function renderCopyTab() {
 // ============================================================
 // 4. 前日から（日別一覧）＆ 前日から報告用（月次推移）
 // ============================================================
+function parseHistoryMonthKey(key) {
+  const s = String(key).trim();
+  const ymMatch = s.match(/^(\d{4})[-/](\d{1,2})/);
+  if (ymMatch) {
+    const y = Number(ymMatch[1]);
+    const m = Number(ymMatch[2]);
+    return { key, year: y, month: m, sortVal: y * 100 + m, label: `${y}/${m}月` };
+  }
+  const mOnly = s.match(/^(\d{1,2})\s*月?$/);
+  if (mOnly) {
+    const m = Number(mOnly[1]);
+    // 2025年度基準（4〜12月 = 2025年、1〜3月 = 2026年）
+    const y = m >= 4 ? 2025 : 2026;
+    return { key, year: y, month: m, sortVal: y * 100 + m, label: `${y}/${m}月` };
+  }
+  return { key, year: 9999, month: 99, sortVal: 999999, label: s };
+}
+
+function formatSignedHMS(sec) {
+  if (sec === null || sec === undefined || !Number.isFinite(sec)) return '—';
+  if (sec === 0) return '0:00:00';
+  return (sec > 0 ? '+' : '') + formatSecHMS(sec);
+}
+
 function renderIntervalTab() {
   const calc = computeCurrentMonth();
   const staff = getActiveStaff();
 
   const subTabs = `
     <div class="sub-tabs">
-      <button type="button" class="sub-tab ${ui.intervalSubTab === 'daily' ? 'active' : ''}" id="sub-int-daily">日別「前日から」一覧</button>
-      <button type="button" class="sub-tab ${ui.intervalSubTab === 'report' ? 'active' : ''}" id="sub-int-report">【報告】月別9時間未満回数</button>
+      <button type="button" class="sub-tab ${ui.intervalSubTab === 'daily' ? 'active' : ''}" data-agg-sub="daily">日別「前日から」</button>
+      <button type="button" class="sub-tab ${ui.intervalSubTab === 'report' ? 'active' : ''}" data-agg-sub="report">【報告】月別9h未満推移</button>
+      <button type="button" class="sub-tab ${ui.intervalSubTab === 'pace' ? 'active' : ''}" data-agg-sub="pace">⏱️ 配送ペース（コース平均差）</button>
+      <button type="button" class="sub-tab ${ui.intervalSubTab === 'extra' ? 'active' : ''}" data-agg-sub="extra">🧼 洗車・時間外摘要</button>
     </div>
   `;
 
@@ -734,9 +839,12 @@ function renderIntervalTab() {
     for (let d = 1; d <= calc.daysInMonth; d++) {
       thDays.push(`<th class="cell-center">${d}日</th>`);
     }
+
+    let monthUnder9GrandTotal = 0;
     const rows = staff
       .map((st, idx) => {
         const tot = calc.staffTotals[st.id];
+        monthUnder9GrandTotal += tot.under9Count;
         const tds = [];
         for (let d = 1; d <= calc.daysInMonth; d++) {
           const r = calc.matrix[st.id][String(d)];
@@ -745,17 +853,26 @@ function renderIntervalTab() {
         }
         return `<tr>
           <td class="sticky-col">${idx + 1}. ${esc(st.name)}</td>
-          <td class="mono cell-center ${tot.under9Count > 0 ? 'cell-under9' : ''}">${tot.under9Count}</td>
+          <td class="mono cell-center ${tot.under9Count >= 4 ? 'cell-under9' : ''}">${tot.under9Count}</td>
           ${tds.join('')}
         </tr>`;
       })
       .join('');
 
+    const totalRow = `<tr class="total-row">
+      <td class="sticky-col">総計（9h未満）</td>
+      <td class="mono cell-center">${monthUnder9GrandTotal}</td>
+      <td colspan="${calc.daysInMonth}"></td>
+    </tr>`;
+
     mainContent.innerHTML = `
       ${subTabs}
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">前日から（勤務間インターバル）— ${calc.year}年${calc.month}月</h2>
+          <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+            <h2 class="card-title">前日から（勤務間インターバル）— ${calc.year}年${calc.month}月</h2>
+            <span class="stat-pill ${monthUnder9GrandTotal > 0 ? 'danger' : ''}">月間9h未満 総計<strong>${monthUnder9GrandTotal}回</strong></span>
+          </div>
           <span class="hint">9時間未満のセルを自動で赤ハイライトします（実績優先・未入力日は予測Finishを使用）。</span>
         </div>
         <div class="table-wrap">
@@ -767,23 +884,25 @@ function renderIntervalTab() {
                 ${thDays.join('')}
               </tr>
             </thead>
-            <tbody>${rows}</tbody>
+            <tbody>${totalRow}${rows}${totalRow}</tbody>
           </table>
         </div>
       </div>
     `;
-  } else {
-    // 報告用（過去月 + アプリ内計算月）
+  } else if (ui.intervalSubTab === 'report') {
+    // 報告用（過去月 + アプリ内計算月を 2025/4月〜最新月 の時系列昇順で統合）
     const hist = store.state.intervalHistory || {};
-    const histMonths = Object.keys(hist); // 例: 4月..11月
-    const appMonths = Object.keys(store.state.months || {}).sort();
+    const appMonths = (store.state.monthList || Object.keys(store.state.months || {}))
+      .filter((ym) => store.state.months[ym])
+      .sort();
+
     const appCalcMap = {};
     for (const ym of appMonths) {
       const mm = store.state.months[ym];
       appCalcMap[ym] = calcMonth({
         year: mm.year,
         month: mm.month,
-        staffList: staff,
+        staffList: getActiveStaff(ym),
         dayPatterns: mm.dayPatterns,
         prevMonthFinish: mm.prevMonthFinish,
         shifts: mm.shifts,
@@ -794,57 +913,377 @@ function renderIntervalTab() {
       });
     }
 
-    const headers = [
-      ...histMonths.map((h) => `<th class="cell-center">${esc(h)}</th>`),
-      ...appMonths.map((ym) => `<th class="cell-center" style="background:#eff6ff;color:#1d4ed8;">${Number(ym.split('-')[1])}月(自動)</th>`),
-    ];
+    // 時系列カラムリストを構築（同一 ym はアプリ自動計算を優先）
+    const colMap = new Map();
+    for (const hk of Object.keys(hist)) {
+      const parsed = parseHistoryMonthKey(hk);
+      colMap.set(parsed.sortVal, {
+        type: 'hist',
+        key: hk,
+        sortVal: parsed.sortVal,
+        label: parsed.label,
+      });
+    }
+    for (const ym of appMonths) {
+      const [y, m] = ym.split('-').map(Number);
+      const sortVal = y * 100 + m;
+      colMap.set(sortVal, {
+        type: 'app',
+        key: ym,
+        sortVal,
+        label: `${y}/${m}月`,
+      });
+    }
+    const columns = Array.from(colMap.values()).sort((a, b) => a.sortVal - b.sortVal);
+
+    const headers = columns.map((col) =>
+      col.type === 'app'
+        ? `<th class="cell-center" style="background:#eff6ff;color:#1d4ed8;">${esc(col.label)}(自動)</th>`
+        : `<th class="cell-center">${esc(col.label)}</th>`
+    );
+
+    const colTotals = columns.map(() => 0);
 
     const rows = staff
       .map((st, idx) => {
-        const hCells = histMonths.map((hm) => {
-          const v = hist[hm]?.[st.id] ?? '';
-          return `<td class="mono cell-center">${v}</td>`;
+        const cells = columns.map((col, cIdx) => {
+          if (col.type === 'hist') {
+            const rawVal = hist[col.key]?.[st.id];
+            const num = typeof rawVal === 'number' ? rawVal : Number(rawVal);
+            if (rawVal !== undefined && rawVal !== '' && Number.isFinite(num)) {
+              colTotals[cIdx] += num;
+              return `<td class="mono cell-center ${num >= 4 ? 'cell-under9' : ''}">${num}</td>`;
+            }
+            return `<td class="mono cell-center cell-muted"></td>`;
+          } else {
+            const c = appCalcMap[col.key].staffTotals[st.id]?.under9Count;
+            if (c === undefined) return `<td class="mono cell-center cell-muted">—</td>`;
+            colTotals[cIdx] += c;
+            return `<td class="mono cell-center ${c >= 4 ? 'cell-under9' : ''}">${c}</td>`;
+          }
         });
-        const aCells = appMonths.map((ym) => {
-          const c = appCalcMap[ym].staffTotals[st.id]?.under9Count ?? 0;
-          return `<td class="mono cell-center ${c > 0 ? 'cell-under9' : ''}">${c}</td>`;
-        });
-        return `<tr><td class="sticky-col">${idx + 1}. ${esc(st.name)}</td>${hCells.join('')}${aCells.join('')}</tr>`;
+        return `<tr><td class="sticky-col">${idx + 1}. ${esc(st.name)}</td>${cells.join('')}</tr>`;
       })
       .join('');
+
+    const totalRow = `<tr class="total-row">
+      <td class="sticky-col">総計（月間合計）</td>
+      ${colTotals.map((t) => `<td class="mono cell-center">${t}</td>`).join('')}
+    </tr>`;
 
     mainContent.innerHTML = `
       ${subTabs}
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">【報告】前日から9時間未満 回数推移</h2>
+          <h2 class="card-title">【報告】前日から9時間未満 回数推移（時系列順）</h2>
           <button type="button" class="btn btn-primary btn-sm" id="btn-copy-report">📋 報告表をコピー</button>
         </div>
         <div class="table-wrap">
           <table>
             <thead><tr><th class="sticky-col">氏名</th>${headers.join('')}</tr></thead>
-            <tbody>${rows}</tbody>
+            <tbody>${totalRow}${rows}${totalRow}</tbody>
           </table>
         </div>
       </div>
     `;
 
     document.getElementById('btn-copy-report').onclick = () => {
-      const head = ['氏名', ...histMonths, ...appMonths.map((ym) => `${Number(ym.split('-')[1])}月`)].join('\t');
+      const head = ['氏名', ...columns.map((c) => c.label)].join('\t');
       const body = staff.map((st) => {
-        const cols = [
-          st.name,
-          ...histMonths.map((hm) => hist[hm]?.[st.id] ?? ''),
-          ...appMonths.map((ym) => appCalcMap[ym].staffTotals[st.id]?.under9Count ?? 0),
-        ];
-        return cols.join('\t');
+        const vals = columns.map((col) => {
+          if (col.type === 'hist') return hist[col.key]?.[st.id] ?? '';
+          return appCalcMap[col.key].staffTotals[st.id]?.under9Count ?? '';
+        });
+        return [st.name, ...vals].join('\t');
       });
-      copyText([head, ...body].join('\n'), '前日から報告用テーブル');
+      const totalLine = ['総計', ...colTotals].join('\t');
+      copyText([head, ...body, totalLine].join('\n'), '前日から報告用テーブル');
     };
+  } else if (ui.intervalSubTab === 'pace') {
+    const items = staff.map((st, idx) => ({
+      st,
+      origIdx: idx + 1,
+      tot: calc.staffTotals[st.id],
+    }));
+
+    const sortedItems = [...items].sort((a, b) => {
+      if (ui.paceSortBy === 'workDiffAsc') return (a.tot.workDiffSum ?? 0) - (b.tot.workDiffSum ?? 0);
+      if (ui.paceSortBy === 'workDiffDesc') return (b.tot.workDiffSum ?? 0) - (a.tot.workDiffSum ?? 0);
+      if (ui.paceSortBy === 'finishDiffAsc') return (a.tot.finishDiffSum ?? 0) - (b.tot.finishDiffSum ?? 0);
+      if (ui.paceSortBy === 'finishDiffDesc') return (b.tot.finishDiffSum ?? 0) - (a.tot.finishDiffSum ?? 0);
+      return a.origIdx - b.origIdx;
+    });
+
+    const diffCls = (sec) => (sec === null || sec === 0 ? 'cell-muted' : sec < 0 ? 'cell-fast' : 'cell-slow');
+
+    const rows = sortedItems
+      .map(({ st, origIdx, tot }) => `<tr>
+        <td class="sticky-col">${origIdx}. ${esc(st.name)}</td>
+        <td class="mono cell-center">${tot.workDiffCount}日</td>
+        <td class="mono cell-right ${tot.workDiffCount > 0 ? diffCls(tot.workDiffSum) : 'cell-muted'}">${tot.workDiffCount > 0 ? formatSignedHMS(tot.workDiffSum) : '—'}</td>
+        <td class="mono cell-right ${tot.workDiffCount > 0 ? diffCls(tot.workDiffAvg) : 'cell-muted'}">${tot.workDiffCount > 0 ? formatSignedHMS(tot.workDiffAvg) : '—'}</td>
+        <td class="mono cell-center">${tot.finishDiffCount}日</td>
+        <td class="mono cell-right ${tot.finishDiffCount > 0 ? diffCls(tot.finishDiffSum) : 'cell-muted'}">${tot.finishDiffCount > 0 ? formatSignedHMS(tot.finishDiffSum) : '—'}</td>
+        <td class="mono cell-right ${tot.finishDiffCount > 0 ? diffCls(tot.finishDiffAvg) : 'cell-muted'}">${tot.finishDiffCount > 0 ? formatSignedHMS(tot.finishDiffAvg) : '—'}</td>
+      </tr>`)
+      .join('');
+
+    mainContent.innerHTML = `
+      ${subTabs}
+      <div class="toolbar">
+        <div class="toolbar-group">
+          <strong>${calc.year}年${calc.month}月 配送ペース差異（基準：先月コース平均 参照002）</strong>
+          <span class="hint">マイナス（緑）＝平均より早い ／ プラス（赤）＝平均より遅い</span>
+        </div>
+        <div class="toolbar-group">
+          <label style="font-size:13px;font-weight:600;">並び順:
+            <select id="sel-pace-sort">
+              <option value="order" ${ui.paceSortBy === 'order' ? 'selected' : ''}>スタッフ順</option>
+              <option value="workDiffAsc" ${ui.paceSortBy === 'workDiffAsc' ? 'selected' : ''}>実働差（早い順）</option>
+              <option value="workDiffDesc" ${ui.paceSortBy === 'workDiffDesc' ? 'selected' : ''}>実働差（遅い順）</option>
+              <option value="finishDiffAsc" ${ui.paceSortBy === 'finishDiffAsc' ? 'selected' : ''}>退社時刻差（早い順）</option>
+              <option value="finishDiffDesc" ${ui.paceSortBy === 'finishDiffDesc' ? 'selected' : ''}>退社時刻差（遅い順）</option>
+            </select>
+          </label>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-copy-pace">📋 配送ペース表をコピー</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th class="sticky-col">氏名</th>
+                <th class="cell-center">実働対象</th>
+                <th class="cell-right">実働差（月間計）</th>
+                <th class="cell-right">実働差（1日平均）</th>
+                <th class="cell-center">退社対象</th>
+                <th class="cell-right">退社時刻差（月間計）</th>
+                <th class="cell-right">退社時刻差（1日平均）</th>
+              </tr>
+            </thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    document.getElementById('sel-pace-sort').onchange = (e) => { ui.paceSortBy = e.target.value; render(); };
+    document.getElementById('btn-copy-pace').onclick = () => {
+      const head = ['氏名', '実働対象日数', '実働差(月間計)', '実働差(1日平均)', '退社対象日数', '退社時刻差(月間計)', '退社時刻差(1日平均)'].join('\t');
+      const body = sortedItems.map(({ st, tot }) => [
+        st.name,
+        tot.workDiffCount,
+        tot.workDiffCount > 0 ? formatSecHMS(tot.workDiffSum) : '',
+        tot.workDiffCount > 0 ? formatSecHMS(tot.workDiffAvg) : '',
+        tot.finishDiffCount,
+        tot.finishDiffCount > 0 ? formatSecHMS(tot.finishDiffSum) : '',
+        tot.finishDiffCount > 0 ? formatSecHMS(tot.finishDiffAvg) : '',
+      ].join('\t'));
+      copyText([head, ...body].join('\n'), '配送ペース差異テーブル');
+    };
+  } else {
+    // ④ 洗車・時間外摘要（1画面にまとめて表示）
+    const wg = calc.washGrandTotal;
+    const washStaff = staff
+      .map((st, idx) => ({ st, origIdx: idx + 1, tot: calc.staffTotals[st.id] }))
+      .filter((x) => !ui.washHideZero || x.tot.washSum > 0);
+
+    const washRows = washStaff
+      .map(({ st, origIdx, tot }) => `<tr>
+        <td class="sticky-col">${origIdx}. ${esc(st.name)}</td>
+        <td class="mono cell-center">${tot.washCount}回</td>
+        <td class="mono cell-right">${tot.wash2Sum > 0 ? formatSecHM(tot.wash2Sum) : '—'}</td>
+        <td class="mono cell-right">${tot.wash3Sum > 0 ? formatSecHM(tot.wash3Sum) : '—'}</td>
+        <td class="mono cell-right"><strong>${tot.washSum > 0 ? formatSecHM(tot.washSum) : '0:00'}</strong></td>
+      </tr>`)
+      .join('');
+
+    const otTotalSec = calc.overtimeSummary.reduce((a, b) => a + b.totalSec, 0);
+    const otTotalCount = calc.overtimeSummary.reduce((a, b) => a + b.count, 0);
+    const staffNameMap = new Map(staff.map((s) => [s.id, s.name]));
+
+    const otRows = calc.overtimeSummary
+      .map((item) => {
+        const pct = otTotalSec > 0 ? Math.round((item.totalSec / otTotalSec) * 100) : 0;
+        const isSel = ui.selectedOvertimeLabel === item.label;
+        const staffDetails = Object.entries(item.byStaff)
+          .sort((a, b) => b[1].totalSec - a[1].totalSec)
+          .map(([sid, v]) => `${staffNameMap.get(sid) || sid}: ${formatSecHM(v.totalSec)} (${v.count}件)`)
+          .join(' / ');
+        return `
+          <tr style="cursor:pointer;${isSel ? 'background:#eff6ff;' : ''}" data-ot-label="${esc(item.label)}">
+            <td class="sticky-col">${esc(item.label)}</td>
+            <td class="mono cell-center">${item.count}件</td>
+            <td class="mono cell-right"><strong>${formatSecHM(item.totalSec)}</strong></td>
+            <td class="mono cell-right cell-muted">${pct}%</td>
+          </tr>
+          ${isSel ? `<tr class="detail-row"><td colspan="4" class="hint" style="white-space:normal;"><strong>スタッフ内訳:</strong> ${esc(staffDetails) || 'なし'}</td></tr>` : ''}
+        `;
+      })
+      .join('');
+
+    const staffOtRows = staff
+      .map((st, idx) => {
+        const tot = calc.staffTotals[st.id];
+        const parts = [];
+        for (const item of calc.overtimeSummary) {
+          const entry = item.byStaff[st.id];
+          if (entry && (entry.totalSec > 0 || entry.count > 0)) {
+            parts.push(`${item.label}: ${formatSecHM(entry.totalSec)} (${entry.count}件)`);
+          }
+        }
+        return { st, origIdx: idx + 1, tot, parts };
+      })
+      .filter((x) => !ui.washHideZero || x.tot.extraNoWashSum > 0 || x.parts.length > 0);
+
+    const staffOtHtml = staffOtRows
+      .map(({ st, origIdx, tot, parts }) => `<tr>
+        <td class="sticky-col">${origIdx}. ${esc(st.name)}</td>
+        <td class="mono cell-right"><strong>${formatSecHM(tot.extraNoWashSum)}</strong></td>
+        <td class="hint" style="white-space:normal;">${esc(parts.join(' / ')) || '—'}</td>
+      </tr>`)
+      .join('');
+
+    mainContent.innerHTML = `
+      ${subTabs}
+      <div class="summary-split">
+        <div class="card">
+          <div class="card-header">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <h2 class="card-title">🧼 洗車集計（${calc.year}年${calc.month}月）</h2>
+              <span class="stat-pill">月間計<strong>${formatSecHM(wg.totalSec)}</strong>（${wg.count}回）</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <label style="font-size:12px;display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
+                <input type="checkbox" id="chk-wash-hide-zero" ${ui.washHideZero ? 'checked' : ''} />
+                0件を隠す
+              </label>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-copy-wash">📋 コピー</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th class="sticky-col">氏名</th>
+                  <th class="cell-center">回数</th>
+                  <th class="cell-right">2便後</th>
+                  <th class="cell-right">3便後</th>
+                  <th class="cell-right">洗車計</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr class="total-row">
+                  <td class="sticky-col">総計</td>
+                  <td class="mono cell-center">${wg.count}回</td>
+                  <td class="mono cell-right">${formatSecHM(wg.wash2Sec)}</td>
+                  <td class="mono cell-right">${formatSecHM(wg.wash3Sec)}</td>
+                  <td class="mono cell-right">${formatSecHM(wg.totalSec)}</td>
+                </tr>
+                ${washRows || '<tr><td colspan="5" class="cell-center cell-muted" style="padding:20px;">洗車記録はありません</td></tr>'}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <h2 class="card-title">🕒 時間外摘要集計（配外洗車除）</h2>
+              <span class="stat-pill">月間計<strong>${formatSecHM(otTotalSec)}</strong>（${otTotalCount}件）</span>
+            </div>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-copy-ot">📋 コピー</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th class="sticky-col">時間外摘要（クリックで内訳）</th>
+                  <th class="cell-center">件数</th>
+                  <th class="cell-right">合計時間</th>
+                  <th class="cell-right">割合</th>
+                </tr>
+              </thead>
+              <tbody id="ot-summary-tbody">
+                <tr class="total-row">
+                  <td class="sticky-col">総計</td>
+                  <td class="mono cell-center">${otTotalCount}件</td>
+                  <td class="mono cell-right">${formatSecHM(otTotalSec)}</td>
+                  <td class="mono cell-right">100%</td>
+                </tr>
+                ${otRows || '<tr><td colspan="4" class="cell-center cell-muted" style="padding:20px;">時間外摘要の記録はありません</td></tr>'}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <h2 class="card-title">👤 スタッフ別 時間外集計（配外洗車除）</h2>
+            <span class="hint">各スタッフの月間合計と摘要ごとの内訳を表示します</span>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-copy-staff-ot">📋 コピー</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th class="sticky-col">氏名</th>
+                <th class="cell-right">時間外計</th>
+                <th>摘要内訳</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="total-row">
+                <td class="sticky-col">総計</td>
+                <td class="mono cell-right">${formatSecHM(otTotalSec)}</td>
+                <td class="hint">${otTotalCount}件</td>
+              </tr>
+              ${staffOtHtml || '<tr><td colspan="3" class="cell-center cell-muted" style="padding:20px;">時間外記録はありません</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    document.getElementById('chk-wash-hide-zero').onchange = (e) => { ui.washHideZero = e.target.checked; render(); };
+    document.getElementById('btn-copy-wash').onclick = () => {
+      const head = ['氏名', '洗車回数', '2便後洗車', '3便後洗車', '洗車合計'].join('\t');
+      const body = staff.map((st) => {
+        const t = calc.staffTotals[st.id];
+        return [st.name, t.washCount, formatSecHMS(t.wash2Sum), formatSecHMS(t.wash3Sum), formatSecHMS(t.washSum)].join('\t');
+      });
+      const tot = ['総計', wg.count, formatSecHMS(wg.wash2Sec), formatSecHMS(wg.wash3Sec), formatSecHMS(wg.totalSec)].join('\t');
+      copyText([head, ...body, tot].join('\n'), '洗車集計テーブル');
+    };
+    document.getElementById('btn-copy-ot').onclick = () => {
+      const head = ['時間外摘要', '件数', '合計時間'].join('\t');
+      const body = calc.overtimeSummary.map((item) => [item.label, item.count, formatSecHMS(item.totalSec)].join('\t'));
+      const tot = ['総計', otTotalCount, formatSecHMS(otTotalSec)].join('\t');
+      copyText([head, ...body, tot].join('\n'), '時間外摘要集計テーブル');
+    };
+    document.getElementById('btn-copy-staff-ot').onclick = () => {
+      const head = ['氏名', '時間外合計', '摘要内訳'].join('\t');
+      const body = staffOtRows.map(({ st, tot, parts }) => [st.name, formatSecHMS(tot.extraNoWashSum), parts.join(' / ')].join('\t'));
+      const tot = ['総計', formatSecHMS(otTotalSec), `${otTotalCount}件`].join('\t');
+      copyText([head, ...body, tot].join('\n'), 'スタッフ別時間外集計テーブル');
+    };
+    document.getElementById('ot-summary-tbody').addEventListener('click', (e) => {
+      const tr = e.target.closest('tr[data-ot-label]');
+      if (!tr) return;
+      const lbl = tr.dataset.otLabel;
+      ui.selectedOvertimeLabel = ui.selectedOvertimeLabel === lbl ? '' : lbl;
+      render();
+    });
   }
 
-  document.getElementById('sub-int-daily').onclick = () => { ui.intervalSubTab = 'daily'; render(); };
-  document.getElementById('sub-int-report').onclick = () => { ui.intervalSubTab = 'report'; render(); };
+  mainContent.querySelectorAll('[data-agg-sub]').forEach((b) => {
+    b.onclick = () => { ui.intervalSubTab = b.dataset.aggSub; render(); };
+  });
 }
 
 // ============================================================
@@ -852,7 +1291,7 @@ function renderIntervalTab() {
 // ============================================================
 function renderCoursesTab() {
   const calc = computeCurrentMonth();
-  const courses = store.state.courseOrder || [];
+  const courses = (store.state.courseOrder || []).filter((c) => isCourseIncluded(c));
   const prevAvg = store.state.prevMonthAvg || {};
   const refCourses = store.state.eligibleCoursesRef || [];
 
@@ -893,7 +1332,7 @@ function renderCoursesTab() {
     <div class="card">
       <div class="card-header">
         <h2 class="card-title">コースごと実績平均・翌日対応可能コース</h2>
-        <span class="hint">退社平均から「9時間後（翌日出社可能時刻）」を算出し、対応可能コースを自動判定します。</span>
+        <span class="hint">退社平均から「9時間後」と対応可能コースを自動判定します（表示コース・順番は「⚙️ マスタ・設定 → コース管理」で変更可能）。</span>
       </div>
       <div class="table-wrap">
         <table>
@@ -938,10 +1377,12 @@ function renderCoursesTab() {
 // 6. マスタ・設定（参照001 / 参照002 / スタッフ / バックアップ）
 // ============================================================
 function renderMastersTab() {
+  const courseCount = (store.state.courseOrder || []).length;
   const subTabs = `
     <div class="sub-tabs">
       <button type="button" class="sub-tab ${ui.masterSubTab === 'ref001' ? 'active' : ''}" data-msub="ref001">参照001（出社時刻）</button>
       <button type="button" class="sub-tab ${ui.masterSubTab === 'ref002' ? 'active' : ''}" data-msub="ref002">参照002（先月実績平均）</button>
+      <button type="button" class="sub-tab ${ui.masterSubTab === 'courses' ? 'active' : ''}" data-msub="courses">コース管理（${courseCount}件）</button>
       <button type="button" class="sub-tab ${ui.masterSubTab === 'staff' ? 'active' : ''}" data-msub="staff">スタッフ管理（${store.state.staff.length}名）</button>
       <button type="button" class="sub-tab ${ui.masterSubTab === 'backup' ? 'active' : ''}" data-msub="backup">バックアップ・初期化</button>
     </div>
@@ -972,6 +1413,7 @@ function renderMastersTab() {
         <div class="toolbar-group">
           <input type="text" id="new-course-name" placeholder="新規コース名" style="width:120px;" />
           <button type="button" class="btn btn-primary btn-sm" id="btn-add-course">＋ コース追加</button>
+          <button type="button" class="btn btn-sm" id="btn-paste-ref001">📋 一括貼り付け</button>
         </div>
       </div>
       <div class="card">
@@ -998,7 +1440,10 @@ function renderMastersTab() {
 
     bodyHtml = `
       <div class="card">
-        <div class="card-header"><h2 class="card-title">参照002：先月コース別実績平均（予測値の基準）</h2></div>
+        <div class="card-header">
+          <h2 class="card-title">参照002：先月コース別実績平均（予測値の基準）</h2>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-paste-ref002">📋 スプレッドシートから一括貼り付け</button>
+        </div>
         <div class="table-wrap">
           <table>
             <thead><tr><th class="sticky-col cell-center">コース</th><th class="cell-center">2便3便Ave</th><th class="cell-center">拘束Ave</th><th class="cell-center">退社Ave</th></tr></thead>
@@ -1007,29 +1452,128 @@ function renderMastersTab() {
         </div>
       </div>
     `;
+  } else if (ui.masterSubTab === 'courses') {
+    const list = store.state.courseOrder || [];
+    const rows = list
+      .map((c, idx) => {
+        const inc = isCourseIncluded(c);
+        return `<tr draggable="true" data-c-drag="${esc(c)}">
+          <td class="cell-center">
+            <div class="order-controls">
+              <span class="drag-handle" title="ドラッグして並び替え">☰</span>
+              <input type="number" min="1" max="${list.length}" class="order-num-input mono" data-c-order="${esc(c)}" value="${idx + 1}" />
+              <button type="button" class="btn btn-sm" data-c-up="${esc(c)}" ${idx === 0 ? 'disabled' : ''} title="1つ上へ">▲</button>
+              <button type="button" class="btn btn-sm" data-c-down="${esc(c)}" ${idx === list.length - 1 ? 'disabled' : ''} title="1つ下へ">▼</button>
+            </div>
+          </td>
+          <td class="cell-center"><strong>${esc(c)}</strong></td>
+          <td class="cell-center">
+            <label style="cursor:pointer;">
+              <input type="checkbox" data-c-inc="${esc(c)}" ${inc ? 'checked' : ''} />
+              ${inc ? '含める' : '<span class="cell-muted">含めない</span>'}
+            </label>
+          </td>
+          <td class="cell-center">
+            <button type="button" class="btn btn-sm btn-ghost" style="color:var(--danger);" data-c-del="${esc(c)}">削除</button>
+          </td>
+        </tr>`;
+      })
+      .join('');
+
+    bodyHtml = `
+      <div class="toolbar">
+        <div class="toolbar-group">
+          <input type="text" id="new-course-manage" placeholder="新規コース名" style="width:130px;" />
+          <label style="display:inline-flex;align-items:center;gap:5px;font-size:13px;">
+            <input type="checkbox" id="new-course-inc" checked />
+            コースごとページに含める
+          </label>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-add-course-manage">＋ コース追加</button>
+        </div>
+        <div class="toolbar-group">
+          <span class="hint">※ ここで変更した順番は「コースごと」「参照001」「参照002」すべてに反映されます。</span>
+        </div>
+      </div>
+      <div class="card">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th class="cell-center">順番（並び替え）</th>
+                <th class="cell-center">コース名</th>
+                <th class="cell-center">コースごとページに含める</th>
+                <th class="cell-center">操作</th>
+              </tr>
+            </thead>
+            <tbody id="course-manage-tbody">${rows}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
   } else if (ui.masterSubTab === 'staff') {
-    const sorted = [...store.state.staff].sort((a, b) => (a.order || 0) - (b.order || 0));
+    const sorted = getAllStaffSorted();
     const rows = sorted
-      .map((st) => `<tr>
-        <td class="cell-center mono">${st.order}</td>
-        <td><input type="text" data-st-name="${esc(st.id)}" value="${esc(st.name)}" style="width:180px;" /></td>
+      .map((st, idx) => {
+        const visibleNow = isStaffVisibleInMonth(st, ui.ym);
+        let statusBadge = '<span class="badge badge-saved">表示中</span>';
+        if (st.active === false) statusBadge = '<span class="badge badge-local">非表示</span>';
+        else if (st.joinYm && ui.ym < st.joinYm) statusBadge = '<span class="badge badge-saving">入社前</span>';
+        else if (st.leaveYm && ui.ym > st.leaveYm) statusBadge = '<span class="badge badge-error">退職済</span>';
+        else if (!visibleNow) statusBadge = '<span class="badge badge-local">対象外</span>';
+
+        return `<tr draggable="true" data-drag-id="${esc(st.id)}">
+        <td class="cell-center">
+          <div class="order-controls">
+            <span class="drag-handle" title="ドラッグして並び替え">☰</span>
+            <input type="number" min="1" max="${sorted.length}" class="order-num-input mono" data-st-order="${esc(st.id)}" value="${idx + 1}" />
+            <button type="button" class="btn btn-sm" data-move-up="${esc(st.id)}" ${idx === 0 ? 'disabled' : ''} title="1つ上へ">▲</button>
+            <button type="button" class="btn btn-sm" data-move-down="${esc(st.id)}" ${idx === sorted.length - 1 ? 'disabled' : ''} title="1つ下へ">▼</button>
+          </div>
+        </td>
+        <td><input type="text" data-st-name="${esc(st.id)}" value="${esc(st.name)}" style="width:170px;" /></td>
+        <td class="cell-center">
+          <input type="month" class="month-mini-input" data-st-join="${esc(st.id)}" value="${esc(st.joinYm || '')}" />
+          ${st.joinYm ? `<button type="button" class="btn-icon" data-clear-join="${esc(st.id)}" title="入社年月をクリア">✕</button>` : ''}
+        </td>
+        <td class="cell-center">
+          <input type="month" class="month-mini-input" data-st-leave="${esc(st.id)}" value="${esc(st.leaveYm || '')}" />
+          ${st.leaveYm ? `<button type="button" class="btn-icon" data-clear-leave="${esc(st.id)}" title="退社年月をクリア">✕</button>` : ''}
+        </td>
+        <td class="cell-center">${statusBadge}</td>
         <td class="cell-center">
           <label><input type="checkbox" data-st-active="${esc(st.id)}" ${st.active !== false ? 'checked' : ''} /> 有効</label>
         </td>
-      </tr>`)
+      </tr>`;
+      })
       .join('');
 
     bodyHtml = `
       <div class="toolbar">
         <div class="toolbar-group">
           <input type="text" id="new-staff-name" placeholder="新規スタッフ氏名" />
+          <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:600;">
+            入社年月:
+            <input type="month" id="new-staff-join" class="month-mini-input" value="${esc(ui.ym)}" />
+          </label>
           <button type="button" class="btn btn-primary btn-sm" id="btn-add-staff">＋ スタッフ追加</button>
+        </div>
+        <div class="toolbar-group">
+          <span class="hint">※ 入社年月から表示／退社年月の翌月から非表示（現在表示月: <strong>${esc(ui.ym)}</strong>）。順番は ☰ドラッグ・▲▼・番号入力で自由に変更できます。</span>
         </div>
       </div>
       <div class="card">
         <div class="table-wrap">
           <table>
-            <thead><tr><th class="cell-center">順番</th><th>氏名</th><th class="cell-center">表示状態</th></tr></thead>
+            <thead>
+              <tr>
+                <th class="cell-center">順番（並び替え）</th>
+                <th>氏名</th>
+                <th class="cell-center">入社年月（この月から表示）</th>
+                <th class="cell-center">退社年月（翌月から非表示）</th>
+                <th class="cell-center">${esc(ui.ym)}の状態</th>
+                <th class="cell-center">有効</th>
+              </tr>
+            </thead>
             <tbody id="staff-tbody">${rows}</tbody>
           </table>
         </div>
@@ -1089,7 +1633,9 @@ function renderMastersTab() {
       });
       showToast(`コース「${name}」を追加しました`);
     };
+    document.getElementById('btn-paste-ref001').onclick = openRef001PasteDialog;
   } else if (ui.masterSubTab === 'ref002') {
+    document.getElementById('btn-paste-ref002').onclick = openRef002PasteDialog;
     document.getElementById('ref2-tbody').addEventListener('change', (e) => {
       const c = e.target.dataset.ref2;
       const f = e.target.dataset.f;
@@ -1100,23 +1646,230 @@ function renderMastersTab() {
         s.prevMonthAvg[c][f] = v;
       });
     });
-  } else if (ui.masterSubTab === 'staff') {
-    document.getElementById('staff-tbody').addEventListener('change', (e) => {
-      const sidName = e.target.dataset.stName;
-      const sidAct = e.target.dataset.stActive;
+  } else if (ui.masterSubTab === 'courses') {
+    const tbody = document.getElementById('course-manage-tbody');
+
+    const moveCourseToIndex = (courseName, targetIdx) => {
       store.mutate((s) => {
-        const target = s.staff.find((x) => x.id === (sidName || sidAct));
-        if (!target) return;
-        if (sidName) target.name = e.target.value.trim();
-        if (sidAct) target.active = e.target.checked;
+        const list = [...(s.courseOrder || [])];
+        const fromIdx = list.indexOf(courseName);
+        if (fromIdx < 0) return;
+        const clamped = Math.max(0, Math.min(list.length - 1, targetIdx));
+        list.splice(fromIdx, 1);
+        list.splice(clamped, 0, courseName);
+        s.courseOrder = list;
       });
+    };
+
+    tbody.addEventListener('change', (e) => {
+      const el = e.target;
+      if (el.dataset.cOrder) {
+        const newPos = Number(el.value);
+        if (Number.isFinite(newPos) && newPos >= 1) {
+          moveCourseToIndex(el.dataset.cOrder, newPos - 1);
+        }
+        return;
+      }
+      if (el.dataset.cInc) {
+        const c = el.dataset.cInc;
+        store.mutate((s) => {
+          s.courseSettings = s.courseSettings || {};
+          s.courseSettings[c] = { ...(s.courseSettings[c] || {}), includeInCoursePage: el.checked };
+        });
+      }
     });
-    document.getElementById('btn-add-staff').onclick = () => {
-      const name = document.getElementById('new-staff-name').value.trim();
+
+    tbody.addEventListener('click', (e) => {
+      const upBtn = e.target.closest('[data-c-up]');
+      if (upBtn) {
+        const list = store.state.courseOrder || [];
+        const idx = list.indexOf(upBtn.dataset.cUp);
+        if (idx > 0) moveCourseToIndex(upBtn.dataset.cUp, idx - 1);
+        return;
+      }
+      const downBtn = e.target.closest('[data-c-down]');
+      if (downBtn) {
+        const list = store.state.courseOrder || [];
+        const idx = list.indexOf(downBtn.dataset.cDown);
+        if (idx >= 0 && idx < list.length - 1) moveCourseToIndex(downBtn.dataset.cDown, idx + 1);
+        return;
+      }
+      const delBtn = e.target.closest('[data-c-del]');
+      if (delBtn) {
+        const c = delBtn.dataset.cDel;
+        if (!confirm(`コース「${c}」をマスタ（参照001・参照002・コース一覧）から削除しますか？\n※入力済みの過去シフト記録自体は消えません。`)) return;
+        store.mutate((s) => {
+          s.courseOrder = (s.courseOrder || []).filter((x) => x !== c);
+          if (s.courseSettings) delete s.courseSettings[c];
+          if (s.prevMonthAvg) delete s.prevMonthAvg[c];
+          for (const p of ['1', '2', '3', '4']) {
+            if (s.startTimes?.[p]) delete s.startTimes[p][c];
+          }
+          if (Array.isArray(s.eligibleCoursesRef)) {
+            s.eligibleCoursesRef = s.eligibleCoursesRef.filter((item) => item.course !== c);
+          }
+        });
+        showToast(`コース「${c}」を削除しました`);
+      }
+    });
+
+    let dragCourse = null;
+    tbody.addEventListener('dragstart', (e) => {
+      const tr = e.target.closest('tr[data-c-drag]');
+      if (!tr) return;
+      dragCourse = tr.dataset.cDrag;
+      tr.classList.add('dragging');
+      e.dataTransfer.effectAllowed = 'move';
+    });
+    tbody.addEventListener('dragend', () => {
+      dragCourse = null;
+      tbody.querySelectorAll('tr').forEach((r) => r.classList.remove('dragging', 'drag-over'));
+    });
+    tbody.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      const tr = e.target.closest('tr[data-c-drag]');
+      if (!tr || tr.dataset.cDrag === dragCourse) return;
+      tbody.querySelectorAll('tr.drag-over').forEach((r) => r.classList.remove('drag-over'));
+      tr.classList.add('drag-over');
+    });
+    tbody.addEventListener('drop', (e) => {
+      e.preventDefault();
+      const tr = e.target.closest('tr[data-c-drag]');
+      if (!tr || !dragCourse || tr.dataset.cDrag === dragCourse) return;
+      const list = store.state.courseOrder || [];
+      const targetIdx = list.indexOf(tr.dataset.cDrag);
+      if (targetIdx >= 0) moveCourseToIndex(dragCourse, targetIdx);
+    });
+
+    document.getElementById('btn-add-course-manage').onclick = () => {
+      const name = document.getElementById('new-course-manage').value.trim();
+      const inc = document.getElementById('new-course-inc').checked;
       if (!name) return;
       store.mutate((s) => {
-        const nextNum = s.staff.length + 1;
-        s.staff.push({ id: `staff_${String(nextNum).padStart(2, '0')}_${Date.now()}`, name, order: nextNum, active: true });
+        if (!s.courseOrder.includes(name)) s.courseOrder.push(name);
+        s.courseSettings = s.courseSettings || {};
+        s.courseSettings[name] = { includeInCoursePage: inc };
+        for (const p of ['1', '2', '3', '4']) {
+          s.startTimes[p][name] = s.startTimes[p][name] || { start2: '', start3: '' };
+        }
+      });
+      showToast(`コース「${name}」を追加しました`);
+    };
+  } else if (ui.masterSubTab === 'staff') {
+    const tbody = document.getElementById('staff-tbody');
+
+    const moveStaffToIndex = (staffId, targetIdx) => {
+      store.mutate((s) => {
+        const list = [...s.staff].sort((a, b) => (a.order || 0) - (b.order || 0));
+        const fromIdx = list.findIndex((x) => x.id === staffId);
+        if (fromIdx < 0) return;
+        const clamped = Math.max(0, Math.min(list.length - 1, targetIdx));
+        const [item] = list.splice(fromIdx, 1);
+        list.splice(clamped, 0, item);
+        normalizeStaffOrders(list);
+        s.staff = list;
+      });
+    };
+
+    tbody.addEventListener('change', (e) => {
+      const el = e.target;
+      if (el.dataset.stOrder) {
+        const newPos = Number(el.value);
+        if (Number.isFinite(newPos) && newPos >= 1) {
+          moveStaffToIndex(el.dataset.stOrder, newPos - 1);
+        }
+        return;
+      }
+      const sid = el.dataset.stName || el.dataset.stActive || el.dataset.stJoin || el.dataset.stLeave;
+      if (!sid) return;
+      store.mutate((s) => {
+        const target = s.staff.find((x) => x.id === sid);
+        if (!target) return;
+        if (el.dataset.stName) target.name = el.value.trim();
+        if (el.dataset.stActive) target.active = el.checked;
+        if (el.dataset.stJoin) target.joinYm = el.value || '';
+        if (el.dataset.stLeave) target.leaveYm = el.value || '';
+      });
+    });
+
+    tbody.addEventListener('click', (e) => {
+      const upBtn = e.target.closest('[data-move-up]');
+      if (upBtn) {
+        const list = getAllStaffSorted();
+        const idx = list.findIndex((x) => x.id === upBtn.dataset.moveUp);
+        if (idx > 0) moveStaffToIndex(upBtn.dataset.moveUp, idx - 1);
+        return;
+      }
+      const downBtn = e.target.closest('[data-move-down]');
+      if (downBtn) {
+        const list = getAllStaffSorted();
+        const idx = list.findIndex((x) => x.id === downBtn.dataset.moveDown);
+        if (idx >= 0 && idx < list.length - 1) moveStaffToIndex(downBtn.dataset.moveDown, idx + 1);
+        return;
+      }
+      const clrJoin = e.target.closest('[data-clear-join]');
+      if (clrJoin) {
+        store.mutate((s) => {
+          const target = s.staff.find((x) => x.id === clrJoin.dataset.clearJoin);
+          if (target) target.joinYm = '';
+        });
+        return;
+      }
+      const clrLeave = e.target.closest('[data-clear-leave]');
+      if (clrLeave) {
+        store.mutate((s) => {
+          const target = s.staff.find((x) => x.id === clrLeave.dataset.clearLeave);
+          if (target) target.leaveYm = '';
+        });
+      }
+    });
+
+    // ドラッグ＆ドロップで順番変更
+    let dragId = null;
+    tbody.addEventListener('dragstart', (e) => {
+      const tr = e.target.closest('tr[data-drag-id]');
+      if (!tr) return;
+      dragId = tr.dataset.dragId;
+      tr.classList.add('dragging');
+      e.dataTransfer.effectAllowed = 'move';
+    });
+    tbody.addEventListener('dragend', () => {
+      dragId = null;
+      tbody.querySelectorAll('tr').forEach((r) => r.classList.remove('dragging', 'drag-over'));
+    });
+    tbody.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      const tr = e.target.closest('tr[data-drag-id]');
+      if (!tr || tr.dataset.dragId === dragId) return;
+      tbody.querySelectorAll('tr.drag-over').forEach((r) => r.classList.remove('drag-over'));
+      tr.classList.add('drag-over');
+    });
+    tbody.addEventListener('drop', (e) => {
+      e.preventDefault();
+      const tr = e.target.closest('tr[data-drag-id]');
+      if (!tr || !dragId || tr.dataset.dragId === dragId) return;
+      const list = getAllStaffSorted();
+      const targetIdx = list.findIndex((x) => x.id === tr.dataset.dragId);
+      if (targetIdx >= 0) moveStaffToIndex(dragId, targetIdx);
+    });
+
+    document.getElementById('btn-add-staff').onclick = () => {
+      const name = document.getElementById('new-staff-name').value.trim();
+      const joinYm = document.getElementById('new-staff-join').value || '';
+      if (!name) return;
+      store.mutate((s) => {
+        const list = [...s.staff].sort((a, b) => (a.order || 0) - (b.order || 0));
+        const nextNum = list.length + 1;
+        list.push({
+          id: `staff_${String(nextNum).padStart(2, '0')}_${Date.now()}`,
+          name,
+          order: nextNum,
+          active: true,
+          joinYm,
+          leaveYm: '',
+        });
+        normalizeStaffOrders(list);
+        s.staff = list;
       });
       showToast(`スタッフ「${name}」を追加しました`);
     };
@@ -1147,6 +1900,112 @@ function renderMastersTab() {
   }
 }
 
+function openRef001PasteDialog() {
+  dialogTitle.textContent = '参照001（出社時刻）一括貼り付け';
+  dialogBody.innerHTML = `
+    <p class="hint">スプレッドシートの「参照001」から <strong>1パターン分（3列：コース・2便出社・3便出社）</strong> または <strong>全4パターン横並び（12列：A5:L...）</strong> をコピーして貼り付けてください。</p>
+    <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;">
+      3列貼り付け時の反映先:
+      <select id="paste-ref1-pat">
+        ${['1', '2', '3', '4'].map((p) => `<option value="${p}" ${ui.ref001Pattern === p ? 'selected' : ''}>パターン ${p}</option>`).join('')}
+      </select>
+    </label>
+    <textarea id="paste-ref1-text" rows="10" placeholder="A&#9;2:40:00&#9;11:10:00&#10;B&#9;2:40:00&#9;11:40:00&#10;..."></textarea>
+  `;
+  dialogFooter.innerHTML = `
+    <button class="btn" value="cancel">キャンセル</button>
+    <button class="btn btn-primary" id="btn-apply-ref1" type="button">反映する</button>
+  `;
+  appDialog.showModal();
+
+  document.getElementById('btn-apply-ref1').onclick = () => {
+    const raw = document.getElementById('paste-ref1-text').value;
+    const targetPat = document.getElementById('paste-ref1-pat').value || '1';
+    const lines = raw.split(/\r?\n/).filter((l) => l.trim() !== '');
+    let updated = 0;
+
+    store.mutate((s) => {
+      for (const line of lines) {
+        const cols = line.split('\t').map((c) => c.trim());
+        // 見出し行をスキップ
+        if (cols.some((c) => c.includes('2便出社') || c.includes('出社時間一覧'))) continue;
+
+        if (cols.length >= 10) {
+          // 4パターン横並び（12列）
+          for (let idx = 0; idx < 4; idx++) {
+            const pat = String(idx + 1);
+            const cName = cols[idx * 3] || '';
+            const t2 = cols[idx * 3 + 1] || '';
+            const t3 = cols[idx * 3 + 2] || '';
+            if (!cName || /^[1-4]$/.test(cName)) continue;
+            if (!s.courseOrder.includes(cName)) s.courseOrder.push(cName);
+            s.startTimes[pat] = s.startTimes[pat] || {};
+            s.startTimes[pat][cName] = {
+              start2: normalizeTimeInput(t2),
+              start3: normalizeTimeInput(t3),
+            };
+            updated++;
+          }
+        } else {
+          // 単一パターン（3列：コース, 2便出社, 3便出社）
+          const cName = cols[0] || '';
+          if (!cName || /^[1-4]$/.test(cName)) continue;
+          const t2 = cols[1] || '';
+          const t3 = cols[2] || '';
+          if (!s.courseOrder.includes(cName)) s.courseOrder.push(cName);
+          s.startTimes[targetPat] = s.startTimes[targetPat] || {};
+          s.startTimes[targetPat][cName] = {
+            start2: normalizeTimeInput(t2),
+            start3: normalizeTimeInput(t3),
+          };
+          updated++;
+        }
+      }
+    });
+
+    appDialog.close();
+    showToast(`参照001を ${updated}件 反映しました`);
+  };
+}
+
+function openRef002PasteDialog() {
+  dialogTitle.textContent = '参照002（先月実績平均）一括貼り付け';
+  dialogBody.innerHTML = `
+    <p class="hint">スプレッドシートの「参照002」から <strong>4列（コース・2便3便Ave・拘束Ave・退社Ave）</strong> をコピーして貼り付けてください。</p>
+    <textarea id="paste-ref2-text" rows="10" placeholder="A&#9;12:21:28&#9;14:30:38&#9;17:10:38&#10;B&#9;12:10:26&#9;13:55:18&#9;16:35:18&#10;..."></textarea>
+  `;
+  dialogFooter.innerHTML = `
+    <button class="btn" value="cancel">キャンセル</button>
+    <button class="btn btn-primary" id="btn-apply-ref2" type="button">反映する</button>
+  `;
+  appDialog.showModal();
+
+  document.getElementById('btn-apply-ref2').onclick = () => {
+    const raw = document.getElementById('paste-ref2-text').value;
+    const lines = raw.split(/\r?\n/).filter((l) => l.trim() !== '');
+    let updated = 0;
+
+    store.mutate((s) => {
+      for (const line of lines) {
+        const cols = line.split('\t').map((c) => c.trim());
+        if (cols.some((c) => c.includes('2便3便') || c.includes('拘束Ave') || c.includes('実績値'))) continue;
+        const cName = cols[0] || '';
+        if (!cName) continue;
+        if (!s.courseOrder.includes(cName)) s.courseOrder.push(cName);
+        s.prevMonthAvg[cName] = {
+          work23: cols[1] || '',
+          bind: cols[2] || '',
+          finish: cols[3] || '',
+        };
+        updated++;
+      }
+    });
+
+    appDialog.close();
+    showToast(`参照002を ${updated}件 反映しました`);
+  };
+}
+
 // ============================================================
 // 共通イベント & 起動シーケンス
 // ============================================================
@@ -1157,44 +2016,18 @@ document.querySelectorAll('.nav-tab').forEach((btn) => {
   };
 });
 
-selectMonth.onchange = async (e) => {
-  ui.ym = e.target.value;
+async function switchMonth(nextYm) {
+  if (!/^\d{4}-\d{2}$/.test(nextYm)) return;
+  ui.ym = nextYm;
   ui.day = 1;
   ui.expandedStaffId = null;
   await store.ensureMonthLoaded(ui.ym);
   render();
-};
+}
 
-btnAddMonth.onclick = () => {
-  const [cy, cm] = ui.ym.split('-').map(Number);
-  const nextY = cm === 12 ? cy + 1 : cy;
-  const nextM = cm === 12 ? 1 : cm + 1;
-  const defaultYm = `${nextY}-${String(nextM).padStart(2, '0')}`;
-
-  dialogTitle.textContent = '新しい月を追加';
-  dialogBody.innerHTML = `
-    <label style="display:flex;flex-direction:column;gap:6px;">
-      <span>追加する年月（YYYY-MM）</span>
-      <input type="month" id="input-new-ym" value="${defaultYm}" />
-    </label>
-  `;
-  dialogFooter.innerHTML = `
-    <button class="btn" value="cancel">キャンセル</button>
-    <button class="btn btn-primary" id="btn-confirm-add-month" type="button">追加する</button>
-  `;
-  appDialog.showModal();
-
-  document.getElementById('btn-confirm-add-month').onclick = async () => {
-    const val = document.getElementById('input-new-ym').value;
-    if (!/^\d{4}-\d{2}$/.test(val)) return;
-    ui.ym = val;
-    ui.day = 1;
-    await store.ensureMonthLoaded(val);
-    appDialog.close();
-    showToast(`${val} を追加しました`);
-    render();
-  };
-};
+selectMonth.onchange = (e) => switchMonth(e.target.value);
+btnPrevMonth.onclick = () => switchMonth(shiftYearMonth(ui.ym, -1));
+btnNextMonth.onclick = () => switchMonth(shiftYearMonth(ui.ym, 1));
 
 btnGoogleLogin.onclick = async () => {
   authError.classList.add('hidden');
@@ -1217,6 +2050,7 @@ async function boot() {
     authScreen.classList.add('hidden');
     appShell.classList.remove('hidden');
     await store.init('local');
+    await store.ensureMonthLoaded(ui.ym);
     render();
     return;
   }
@@ -1234,6 +2068,7 @@ async function boot() {
     authScreen.classList.add('hidden');
     appShell.classList.remove('hidden');
     await store.init('firebase');
+    await store.ensureMonthLoaded(ui.ym);
     render();
   });
 }

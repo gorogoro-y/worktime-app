@@ -194,17 +194,27 @@ export function calcDayRow({ course, pattern, record = {}, startTimes = {}, prev
   const bindTime = finishTime !== null && startTime !== null ? finishTime - startTime : null;
 
   // 予測値（実働時間が空のとき、参照002 から取得）
+  const refAvg = course && prevMonthAvg[course] ? prevMonthAvg[course] : null;
+  const refWork23Sec = refAvg ? parseTimeToSec(refAvg.work23) : null;
+  const refBindSec = refAvg ? parseTimeToSec(refAvg.bind) : null;
+  const refFinishSec = refAvg ? parseTimeToSec(refAvg.finish) : null;
+
   let predWork = null;
   let predBind = null;
   let predFinish = null;
-  if (workTime === null && course && prevMonthAvg[course]) {
-    predWork = parseTimeToSec(prevMonthAvg[course].work23);
-    predBind = parseTimeToSec(prevMonthAvg[course].bind);
-    predFinish = parseTimeToSec(prevMonthAvg[course].finish);
+  if (workTime === null && refAvg) {
+    predWork = refWork23Sec;
+    predBind = refBindSec;
+    predFinish = refFinishSec;
   }
+
+  // 先月コース平均（参照002）との差異（マイナス＝早い、プラス＝遅い）
+  const workDiff = dur23 !== null && refWork23Sec !== null ? dur23 - refWork23Sec : null;
+  const finishDiff = actualEnd3 !== null && refFinishSec !== null ? actualEnd3 - refFinishSec : null;
 
   return {
     course: course || '',
+    overtimeRule: (record.overtimeRule || '').trim(),
     start2,
     start3,
     actualStart2,
@@ -219,6 +229,8 @@ export function calcDayRow({ course, pattern, record = {}, startTimes = {}, prev
     post2Dur,
     post3Dur,
     extraNoWash,
+    wash2,
+    wash3,
     washTotal,
     extraTotal,
     workTime,
@@ -230,6 +242,8 @@ export function calcDayRow({ course, pattern, record = {}, startTimes = {}, prev
     predWork,
     predBind,
     predFinish,
+    workDiff,
+    finishDiff,
     exclude: Boolean(record.exclude),
   };
 }
@@ -251,7 +265,9 @@ export function calcMonth({
 }) {
   const daysInMonth = getDaysInMonth(year, month);
   const matrix = {}; // staffId -> { [day]: calcRow + intervalSec }
-  const staffTotals = {}; // staffId -> { workSum, bindSum, workAvg, bindAvg, under9Count, workDays }
+  const staffTotals = {}; // staffId -> { ... }
+  const overtimeMap = new Map(); // label -> { label, count, totalSec, byStaff: { [staffId]: { count, totalSec } } }
+  const washGrandTotal = { totalSec: 0, wash2Sec: 0, wash3Sec: 0, count: 0 };
 
   for (const st of staffList) {
     matrix[st.id] = {};
@@ -264,7 +280,14 @@ export function calcMonth({
     let bindCount = 0;
     let extraNoWashSum = 0;
     let washSum = 0;
+    let wash2Sum = 0;
+    let wash3Sum = 0;
+    let washCount = 0;
     let under9Count = 0;
+    let workDiffSum = 0;
+    let workDiffCount = 0;
+    let finishDiffSum = 0;
+    let finishDiffCount = 0;
 
     for (let d = 1; d <= daysInMonth; d++) {
       const dKey = String(d);
@@ -315,7 +338,47 @@ export function calcMonth({
         bindCount++;
       }
       if (row.extraNoWash !== null) extraNoWashSum += row.extraNoWash;
-      if (row.washTotal !== null) washSum += row.washTotal;
+      if (row.washTotal !== null && row.washTotal > 0) {
+        washSum += row.washTotal;
+        washCount++;
+        washGrandTotal.totalSec += row.washTotal;
+        washGrandTotal.count++;
+      }
+      if (row.wash2 !== null && row.wash2 > 0) {
+        wash2Sum += row.wash2;
+        washGrandTotal.wash2Sec += row.wash2;
+      }
+      if (row.wash3 !== null && row.wash3 > 0) {
+        wash3Sum += row.wash3;
+        washGrandTotal.wash3Sec += row.wash3;
+      }
+
+      if (row.workDiff !== null) {
+        workDiffSum += row.workDiff;
+        workDiffCount++;
+      }
+      if (row.finishDiff !== null) {
+        finishDiffSum += row.finishDiff;
+        finishDiffCount++;
+      }
+
+      // 時間外摘要集計（配外洗車除を対象）
+      if ((row.extraNoWash !== null && row.extraNoWash > 0) || row.overtimeRule) {
+        const label = row.overtimeRule || '（摘要未入力）';
+        const sec = row.extraNoWash !== null && row.extraNoWash > 0 ? row.extraNoWash : 0;
+        if (sec > 0 || row.overtimeRule) {
+          let entry = overtimeMap.get(label);
+          if (!entry) {
+            entry = { label, count: 0, totalSec: 0, byStaff: {} };
+            overtimeMap.set(label, entry);
+          }
+          entry.count++;
+          entry.totalSec += sec;
+          if (!entry.byStaff[st.id]) entry.byStaff[st.id] = { count: 0, totalSec: 0 };
+          entry.byStaff[st.id].count++;
+          entry.byStaff[st.id].totalSec += sec;
+        }
+      }
     }
 
     staffTotals[st.id] = {
@@ -325,8 +388,17 @@ export function calcMonth({
       bindAvg: bindCount > 0 ? Math.round(bindSum / bindCount) : null,
       extraNoWashSum,
       washSum,
+      wash2Sum,
+      wash3Sum,
+      washCount,
       under9Count,
       workCount,
+      workDiffSum,
+      workDiffCount,
+      workDiffAvg: workDiffCount > 0 ? Math.round(workDiffSum / workDiffCount) : null,
+      finishDiffSum,
+      finishDiffCount,
+      finishDiffAvg: finishDiffCount > 0 ? Math.round(finishDiffSum / finishDiffCount) : null,
     };
   }
 
@@ -361,6 +433,8 @@ export function calcMonth({
     };
   }
 
+  const overtimeSummary = Array.from(overtimeMap.values()).sort((a, b) => b.totalSec - a.totalSec || b.count - a.count);
+
   return {
     year,
     month,
@@ -368,6 +442,8 @@ export function calcMonth({
     matrix,
     staffTotals,
     courseStats,
+    washGrandTotal,
+    overtimeSummary,
   };
 }
 

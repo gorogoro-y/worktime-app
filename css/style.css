@@ -89,15 +89,16 @@ body {
 .month-picker {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
 }
-.month-picker select {
-  padding: 5px 10px;
+.month-picker input[type="month"] {
+  padding: 4px 8px;
   border: 1px solid var(--border-strong);
   border-radius: 8px;
   background: var(--surface);
-  font-weight: 600;
+  font-weight: 700;
   font-size: 13px;
+  font-family: inherit;
 }
 
 .main-nav {
@@ -328,6 +329,15 @@ thead th.sticky-col {
 }
 tbody tr:hover td { background: #f8fafc; }
 tbody tr:hover td.sticky-col { background: #f8fafc; }
+tr.total-row td {
+  background: #f1f5f9 !important;
+  font-weight: 700;
+  border-top: 2px solid var(--border-strong);
+  border-bottom: 2px solid var(--border-strong);
+}
+tr.total-row td.sticky-col {
+  background: #f1f5f9 !important;
+}
 
 .col-sat { background: #eff6ff !important; color: #1d4ed8 !important; }
 .col-sun { background: #fef2f2 !important; color: #dc2626 !important; }
@@ -344,6 +354,20 @@ tbody tr:hover td.sticky-col { background: #f8fafc; }
 .cell-ok {
   color: var(--success);
   font-weight: 600;
+}
+.cell-fast {
+  color: var(--success);
+  font-weight: 700;
+}
+.cell-slow {
+  color: var(--danger);
+  font-weight: 700;
+}
+.summary-split {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+  gap: 16px;
+  align-items: start;
 }
 
 /* Detail drawer row inside daily input table */
@@ -502,6 +526,35 @@ tr.detail-row td {
 .hint {
   font-size: 12px;
   color: var(--text-muted);
+}
+
+.order-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.order-num-input {
+  width: 52px;
+  text-align: center;
+  padding: 4px;
+  font-weight: 700;
+}
+.drag-handle {
+  cursor: grab;
+  color: var(--text-muted);
+  padding: 2px 6px;
+  user-select: none;
+  font-size: 15px;
+}
+tr.dragging { opacity: 0.45; }
+tr.drag-over td { border-top: 2px solid var(--primary) !important; }
+.month-mini-input {
+  padding: 4px 6px;
+  font-size: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  font-family: inherit;
 }
 
 @media (max-width: 768px) {
