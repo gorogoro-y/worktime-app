@@ -28,7 +28,7 @@ const ui = {
   expandedStaffId: null,
   copyPreview: 'work', // work | bind
   copyFormat: 'hms', // hms | hm
-  copyIncludeNames: false,
+  copyIncludeNames: true,
   intervalSubTab: 'daily', // daily | report | pace | extra
   paceSortBy: 'order', // order | workDiffAsc | workDiffDesc | finishDiffAsc | finishDiffDesc
   washHideZero: true,
@@ -769,12 +769,12 @@ function renderCopyTab() {
     <div class="copy-grid">
       <div class="copy-card">
         <h3>📋 入力システム労働（実働時間）</h3>
-        <p>全${staff.length}名 × ${calc.daysInMonth}日分の実働時間をタブ区切り（Excel / スプレッドシート貼り付け対応）でコピーします。</p>
+        <p>全${staff.length}名（氏名＋${calc.daysInMonth}日分）の実働時間をタブ区切り（Excel / スプレッドシート貼り付け対応）でコピーします。</p>
         <button type="button" class="btn btn-primary" id="btn-copy-work">労働時間をコピー</button>
       </div>
       <div class="copy-card">
         <h3>📋 入力システム拘束（実質拘束時間）</h3>
-        <p>全${staff.length}名 × ${calc.daysInMonth}日分の実質拘束時間をタブ区切りでコピーします。</p>
+        <p>全${staff.length}名（氏名＋${calc.daysInMonth}日分）の実質拘束時間をタブ区切りでコピーします。</p>
         <button type="button" class="btn btn-success" id="btn-copy-bind">拘束時間をコピー</button>
       </div>
     </div>
