@@ -715,6 +715,15 @@ function buildSystemTsv(kind) {
   const staff = getActiveStaff();
   const fmt = ui.copyFormat === 'hms' ? formatSecHMS : formatSecHM;
   const lines = [];
+
+  // 1行目に日付番号（1, 2, 3, ...）の見出し行を出力
+  const headerCols = [];
+  if (ui.copyIncludeNames) headerCols.push('氏名');
+  for (let d = 1; d <= calc.daysInMonth; d++) {
+    headerCols.push(String(d));
+  }
+  lines.push(headerCols.join('\t'));
+
   for (const st of staff) {
     const cols = [];
     if (ui.copyIncludeNames) cols.push(st.name);
