@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>労働時間・シフト実績管理</title>
+  <link rel="stylesheet" href="./css/style.css" />
+</head>
+<body>
+  <!-- ログイン画面（Firebase設定済みかつ未ログイン時のみ表示） -->
+  <div id="auth-screen" class="auth-screen hidden">
+    <div class="auth-card">
+      <div class="auth-icon">⏱️</div>
+      <h1>労働時間・シフト実績管理</h1>
+      <p class="auth-desc">許可された Google アカウントでのみアクセスできます。</p>
+      <button id="btn-google-login" class="btn btn-primary btn-lg" type="button">
+        Google アカウントでログイン
+      </button>
+      <p id="auth-error" class="auth-error hidden" role="alert"></p>
+    </div>
+  </div>
+
+  <!-- メインアプリ -->
+  <div id="app-shell" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="brand">⏱️ 労働時間管理</span>
+        <div class="month-picker">
+          <select id="select-month" aria-label="対象年月"></select>
+          <button id="btn-add-month" class="btn btn-ghost btn-sm" type="button" title="新しい月を追加">＋ 月追加</button>
+        </div>
+      </div>
+
+      <nav class="main-nav" aria-label="メインメニュー">
+        <button class="nav-tab active" data-tab="input" type="button">📝 実績入力</button>
+        <button class="nav-tab" data-tab="shifts" type="button">📅 実績用シフト</button>
+        <button class="nav-tab" data-tab="copy" type="button">📋 コピー出力</button>
+        <button class="nav-tab" data-tab="interval" type="button">⏱️ 前日から・報告</button>
+        <button class="nav-tab" data-tab="courses" type="button">🚚 コースごと</button>
+        <button class="nav-tab" data-tab="masters" type="button">⚙️ マスタ・設定</button>
+      </nav>
+
+      <div class="topbar-right">
+        <span id="save-badge" class="badge badge-saved">保存済み</span>
+        <span id="mode-badge" class="badge badge-local">ローカル試用</span>
+        <button id="btn-logout" class="btn btn-ghost btn-sm hidden" type="button">ログアウト</button>
+      </div>
+    </header>
+
+    <main id="main-content" class="main-content"></main>
+  </div>
+
+  <!-- 汎用モーダル（シフト一括貼り付け・月追加など） -->
+  <dialog id="app-dialog" class="app-dialog">
+    <form method="dialog" class="dialog-box">
+      <div class="dialog-header">
+        <h2 id="dialog-title"></h2>
+        <button class="btn-icon" value="cancel" aria-label="閉じる">✕</button>
+      </div>
+      <div id="dialog-body" class="dialog-body"></div>
+      <div id="dialog-footer" class="dialog-footer"></div>
+    </form>
+  </dialog>
+
+  <!-- トースト通知 -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
