@@ -3,6 +3,7 @@ import {
   calcNextDayEligibility,
   formatSecHM,
   formatSecHMS,
+  getCourseRouteType,
   getDaysInMonth,
   getWeekdayJa,
   normalizeTimeInput,
@@ -101,6 +102,39 @@ function normalizeStaffOrders(staffArr) {
   });
 }
 
+function cloneStartTimes(src) {
+  return JSON.parse(JSON.stringify(src || { '1': {}, '2': {}, '3': {}, '4': {} }));
+}
+
+function getStartTimesForMonth(ym = ui.ym) {
+  const m = store.state.months?.[ym];
+  if (m && m.startTimes) return m.startTimes;
+  // 未設定の月は直近過去月の設定があれば引き継ぎ、なければ共通マスタを使用
+  const earlierKeys = Object.keys(store.state.months || {})
+    .filter((k) => k < ym && store.state.months[k]?.startTimes)
+    .sort();
+  if (earlierKeys.length > 0) {
+    return store.state.months[earlierKeys[earlierKeys.length - 1]].startTimes;
+  }
+  return store.state.startTimes || { '1': {}, '2': {}, '3': {}, '4': {} };
+}
+
+function ensureMonthStartTimes(state, ym) {
+  const m = state.months[ym];
+  if (!m.startTimes) {
+    m.startTimes = cloneStartTimes(getStartTimesForMonth(ym));
+  }
+  for (const p of ['1', '2', '3', '4']) {
+    m.startTimes[p] = m.startTimes[p] || {};
+  }
+  return m.startTimes;
+}
+
+function getRef002DisplayLabel() {
+  const lbl = (store.state.ref002Label || '').trim();
+  return lbl ? `${lbl}（参照002）` : '基準実績（参照002）';
+}
+
 function computeCurrentMonth() {
   const m = getActiveMonth();
   return calcMonth({
@@ -111,7 +145,7 @@ function computeCurrentMonth() {
     prevMonthFinish: m.prevMonthFinish,
     shifts: m.shifts,
     records: m.records,
-    startTimes: store.state.startTimes,
+    startTimes: getStartTimesForMonth(ui.ym),
     prevMonthAvg: store.state.prevMonthAvg,
     courseOrder: store.state.courseOrder,
   });
@@ -236,15 +270,30 @@ function renderDailyInput() {
       const isExpanded = ui.expandedStaffId === st.id;
 
       const extraCount = [
-        rec.overtimeRule, rec.preStart, rec.preEnd,
+        rec.overtimeRule, rec.customStart2, rec.customStart3, rec.preStart, rec.preEnd,
         rec.post2Start, rec.post2End, rec.post3Start, rec.post3End,
         rec.wash2, rec.wash3, rec.early2, rec.early3,
       ].filter(Boolean).length + (rec.exclude ? 1 : 0);
 
-      const startLabel = [
-        r.start2 !== null ? `2:${formatSecHM(r.start2)}` : '',
-        r.start3 !== null ? `3:${formatSecHM(r.start3)}` : '',
-      ].filter(Boolean).join(' / ') || '—';
+      let startCellHtml = '';
+      if (r.courseKind === 'custom') {
+        startCellHtml = `
+          <div style="display:inline-flex;gap:4px;align-items:center;">
+            <input type="text" inputmode="numeric" class="time-input ${rec.customStart2 ? 'filled' : ''}" style="width:62px;"
+              data-action="rec" data-field="customStart2" data-staff="${esc(st.id)}"
+              value="${esc(formatTimeForInput(rec.customStart2))}" placeholder="2出" title="特殊コース 2便出社（手入力・加算なし）" />
+            <input type="text" inputmode="numeric" class="time-input ${rec.customStart3 ? 'filled' : ''}" style="width:62px;"
+              data-action="rec" data-field="customStart3" data-staff="${esc(st.id)}"
+              value="${esc(formatTimeForInput(rec.customStart3))}" placeholder="3出" title="特殊コース 3便出社（手入力・加算なし）" />
+          </div>`;
+      } else {
+        const startLabel = [
+          r.start2 !== null ? `2:${formatSecHM(r.start2)}` : '',
+          r.start3 !== null ? `3:${formatSecHM(r.start3)}` : '',
+        ].filter(Boolean).join(' / ') || '—';
+        const comboTag = r.courseKind === 'combo' ? ' <span class="badge badge-saving" title="変則組み合わせ（平均集計外）">組合</span>' : '';
+        startCellHtml = `<span class="mono cell-muted">${startLabel}</span>${comboTag}`;
+      }
 
       const workDisp = r.workTime !== null
         ? `<span class="mono">${formatSecHM(r.workTime)}</span>`
@@ -262,7 +311,8 @@ function renderDailyInput() {
         ? `<span class="mono">${formatSecHM(r.intervalSec)}</span>`
         : '<span class="cell-muted">—</span>';
 
-      const has2 = r.start2 !== null;
+      const has2 = r.start2 !== null || r.courseKind === 'custom';
+      const has3 = r.start3 !== null || r.courseKind === 'custom';
       const mainRow = `
         <tr data-staff="${esc(st.id)}">
           <td class="sticky-col">${idx + 1}. ${esc(st.name)}${rec.exclude ? ' <span class="badge badge-error">除外</span>' : ''}</td>
@@ -270,7 +320,7 @@ function renderDailyInput() {
             <input type="text" class="course-input" list="course-datalist"
               data-action="shift" data-staff="${esc(st.id)}" value="${esc(r.course)}" placeholder="-" />
           </td>
-          <td class="mono cell-muted">${startLabel}</td>
+          <td>${startCellHtml}</td>
           <td class="cell-center">
             <input type="text" inputmode="numeric" class="time-input ${rec.end2 ? 'filled' : ''}"
               data-action="rec" data-field="end2" data-staff="${esc(st.id)}"
@@ -281,7 +331,7 @@ function renderDailyInput() {
             <input type="text" inputmode="numeric" class="time-input ${rec.end3 ? 'filled' : ''}"
               data-action="rec" data-field="end3" data-staff="${esc(st.id)}"
               value="${esc(formatTimeForInput(rec.end3))}"
-              placeholder="例 1646" />
+              placeholder="${has3 ? '例 1646' : '—'}" />
           </td>
           <td class="cell-right">${workDisp}</td>
           <td class="cell-right">${bindDisp}</td>
@@ -471,6 +521,22 @@ function renderDailyInput() {
         s.months[ui.ym].shifts[sid] = s.months[ui.ym].shifts[sid] || {};
         if (val) s.months[ui.ym].shifts[sid][dKey] = val;
         else delete s.months[ui.ym].shifts[sid][dKey];
+
+        // 未登録の特殊コース（/組み合わせでもない）を新しく入力した場合、時間外摘要が空ならコース名を自動反映
+        const patMap = getStartTimesForMonth(ui.ym)[m.dayPatterns[dKey] || '1'] || {};
+        const isRegistered = Boolean(val && patMap[val]);
+        let isCombo = false;
+        if (!isRegistered && val.includes('/')) {
+          const [c2, c3] = val.split('/').map((x) => x.trim());
+          if ((c2 && patMap[c2]) || (c3 && patMap[c3])) isCombo = true;
+        }
+        if (val && !isRegistered && !isCombo) {
+          s.months[ui.ym].records[sid] = s.months[ui.ym].records[sid] || {};
+          s.months[ui.ym].records[sid][dKey] = s.months[ui.ym].records[sid][dKey] || {};
+          if (!s.months[ui.ym].records[sid][dKey].overtimeRule) {
+            s.months[ui.ym].records[sid][dKey].overtimeRule = val;
+          }
+        }
       }, ui.ym);
     } else if (action === 'rec') {
       const field = el.dataset.field;
@@ -480,6 +546,14 @@ function renderDailyInput() {
         s.months[ui.ym].records[sid] = s.months[ui.ym].records[sid] || {};
         s.months[ui.ym].records[sid][dKey] = s.months[ui.ym].records[sid][dKey] || {};
         s.months[ui.ym].records[sid][dKey][field] = norm;
+
+        // 特殊コースの手入力出社を入力した際、時間外摘要が空ならコース名を自動反映
+        if ((field === 'customStart2' || field === 'customStart3') && norm) {
+          const curCourse = (s.months[ui.ym].shifts[sid]?.[dKey] || '').trim();
+          if (curCourse && !s.months[ui.ym].records[sid][dKey].overtimeRule) {
+            s.months[ui.ym].records[sid][dKey].overtimeRule = curCourse;
+          }
+        }
       }, ui.ym);
     } else if (action === 'rec-text') {
       const field = el.dataset.field;
@@ -939,7 +1013,7 @@ function renderIntervalTab() {
         prevMonthFinish: mm.prevMonthFinish,
         shifts: mm.shifts,
         records: mm.records,
-        startTimes: store.state.startTimes,
+        startTimes: getStartTimesForMonth(ym),
         prevMonthAvg: store.state.prevMonthAvg,
         courseOrder: store.state.courseOrder,
       });
@@ -1064,7 +1138,7 @@ function renderIntervalTab() {
       ${subTabs}
       <div class="toolbar">
         <div class="toolbar-group">
-          <strong>${calc.year}年${calc.month}月 配送ペース差異（基準：先月コース平均 参照002）</strong>
+          <strong>${calc.year}年${calc.month}月 配送ペース差異（基準：${esc(getRef002DisplayLabel())}）</strong>
           <span class="hint">マイナス（緑）＝平均より早い ／ プラス（赤）＝平均より遅い</span>
         </div>
         <div class="toolbar-group">
@@ -1353,11 +1427,11 @@ function renderCoursesTab() {
   mainContent.innerHTML = `
     <div class="toolbar">
       <div class="toolbar-group">
-        <button type="button" class="sub-tab ${ui.courseSource === 'prev' ? 'active' : ''}" id="btn-src-prev">先月実績（参照002）で判定</button>
+        <button type="button" class="sub-tab ${ui.courseSource === 'prev' ? 'active' : ''}" id="btn-src-prev">${esc(getRef002DisplayLabel())}で判定</button>
         <button type="button" class="sub-tab ${ui.courseSource === 'current' ? 'active' : ''}" id="btn-src-cur">今月実績（${calc.month}月）で判定</button>
       </div>
       <div class="toolbar-group">
-        <button type="button" class="btn btn-primary btn-sm" id="btn-promote-avg">今月実績を「先月実績（参照002）」へ反映</button>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-promote-avg">今月実績を「参照002（基準実績）」へ反映</button>
       </div>
     </div>
 
@@ -1388,8 +1462,9 @@ function renderCoursesTab() {
   document.getElementById('btn-src-prev').onclick = () => { ui.courseSource = 'prev'; render(); };
   document.getElementById('btn-src-cur').onclick = () => { ui.courseSource = 'current'; render(); };
   document.getElementById('btn-promote-avg').onclick = () => {
-    if (!confirm(`${calc.year}年${calc.month}月のコース別実績平均を「参照002（先月実績値）」へ上書き反映しますか？（実績件数が0のコースは既存値を維持します）`)) return;
+    if (!confirm(`${calc.year}年${calc.month}月のコース別実績平均を「参照002（基準実績）」へ上書き反映しますか？（実績件数が0のコースは既存値を維持します）`)) return;
     store.mutate((s) => {
+      s.ref002Label = `${calc.year}年${calc.month}月実績`;
       for (const c of courses) {
         const cur = calc.courseStats[c];
         if (cur && cur.count > 0) {
@@ -1410,10 +1485,12 @@ function renderCoursesTab() {
 // ============================================================
 function renderMastersTab() {
   const courseCount = (store.state.courseOrder || []).length;
+  const activeM = getActiveMonth();
+  const ymLabel = `${activeM.year}年${activeM.month}月`;
   const subTabs = `
     <div class="sub-tabs">
-      <button type="button" class="sub-tab ${ui.masterSubTab === 'ref001' ? 'active' : ''}" data-msub="ref001">参照001（出社時刻）</button>
-      <button type="button" class="sub-tab ${ui.masterSubTab === 'ref002' ? 'active' : ''}" data-msub="ref002">参照002（先月実績平均）</button>
+      <button type="button" class="sub-tab ${ui.masterSubTab === 'ref001' ? 'active' : ''}" data-msub="ref001">参照001（${ymLabel}の出社時刻）</button>
+      <button type="button" class="sub-tab ${ui.masterSubTab === 'ref002' ? 'active' : ''}" data-msub="ref002">参照002（基準実績平均）</button>
       <button type="button" class="sub-tab ${ui.masterSubTab === 'courses' ? 'active' : ''}" data-msub="courses">コース管理（${courseCount}件）</button>
       <button type="button" class="sub-tab ${ui.masterSubTab === 'staff' ? 'active' : ''}" data-msub="staff">スタッフ管理（${store.state.staff.length}名）</button>
       <button type="button" class="sub-tab ${ui.masterSubTab === 'backup' ? 'active' : ''}" data-msub="backup">バックアップ・初期化</button>
@@ -1424,12 +1501,17 @@ function renderMastersTab() {
 
   if (ui.masterSubTab === 'ref001') {
     const pat = ui.ref001Pattern;
-    const patMap = store.state.startTimes[pat] || {};
+    const monthST = getStartTimesForMonth(ui.ym);
+    const hasOwn = Boolean(activeM.startTimes);
+    const patMap = monthST[pat] || {};
     const rows = (store.state.courseOrder || [])
       .map((c) => {
         const item = patMap[c] || { start2: '', start3: '' };
+        const rt = getCourseRouteType(item.start2, item.start3);
+        const rtCls = rt === '2+3便' ? 'badge-cloud' : rt === '2便のみ' ? 'badge-saved' : rt === '3便のみ' ? 'badge-saving' : 'badge-local';
         return `<tr>
           <td class="sticky-col cell-center">${esc(c)}</td>
+          <td class="cell-center"><span class="badge ${rtCls}">${rt}</span></td>
           <td class="cell-center"><input type="text" class="time-input" data-ref1="${esc(c)}" data-f="start2" value="${esc(formatTimeForInput(item.start2))}" /></td>
           <td class="cell-center"><input type="text" class="time-input" data-ref1="${esc(c)}" data-f="start3" value="${esc(formatTimeForInput(item.start3))}" /></td>
         </tr>`;
@@ -1439,10 +1521,13 @@ function renderMastersTab() {
     bodyHtml = `
       <div class="toolbar">
         <div class="toolbar-group">
-          <strong>参照番号パターン:</strong>
+          <strong>${ymLabel} パターン:</strong>
           ${['1', '2', '3', '4'].map((p) => `<button type="button" class="sub-tab ${pat === p ? 'active' : ''}" data-pat="${p}">パターン ${p}</button>`).join('')}
+          <span class="badge ${hasOwn ? 'badge-cloud' : 'badge-local'}">${hasOwn ? `${ymLabel}専用設定` : '過去設定を引き継ぎ中（編集でこの月専用になります）'}</span>
         </div>
         <div class="toolbar-group">
+          ${pat !== '1' ? `<button type="button" class="btn btn-sm" id="btn-copy-to-pat1">パターン1にコピー</button>` : ''}
+          <button type="button" class="btn btn-sm" id="btn-copy-prev-ref1">前の月からコピー</button>
           <input type="text" id="new-course-name" placeholder="新規コース名" style="width:120px;" />
           <button type="button" class="btn btn-primary btn-sm" id="btn-add-course">＋ コース追加</button>
           <button type="button" class="btn btn-sm" id="btn-paste-ref001">📋 一括貼り付け</button>
@@ -1451,7 +1536,7 @@ function renderMastersTab() {
       <div class="card">
         <div class="table-wrap">
           <table>
-            <thead><tr><th class="sticky-col cell-center">コース</th><th class="cell-center">2便出社</th><th class="cell-center">3便出社</th></tr></thead>
+            <thead><tr><th class="sticky-col cell-center">コース</th><th class="cell-center">区分（自動判定）</th><th class="cell-center">2便出社</th><th class="cell-center">3便出社</th></tr></thead>
             <tbody id="ref1-tbody">${rows}</tbody>
           </table>
         </div>
@@ -1471,10 +1556,20 @@ function renderMastersTab() {
       .join('');
 
     bodyHtml = `
+      <div class="toolbar">
+        <div class="toolbar-group">
+          <label style="display:inline-flex;align-items:center;gap:8px;font-weight:600;font-size:13px;">
+            いつの実績か（基準時期メモ）:
+            <input type="text" id="input-ref002-label" value="${esc(store.state.ref002Label || '')}" placeholder="例: 2026年11月実績 / 2026年10〜11月平均" style="width:260px;" />
+          </label>
+        </div>
+        <div class="toolbar-group">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-paste-ref002">📋 スプレッドシートから一括貼り付け</button>
+        </div>
+      </div>
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">参照002：先月コース別実績平均（予測値の基準）</h2>
-          <button type="button" class="btn btn-primary btn-sm" id="btn-paste-ref002">📋 スプレッドシートから一括貼り付け</button>
+          <h2 class="card-title">参照002：${esc(getRef002DisplayLabel())}（予測値・配送ペースの基準）</h2>
         </div>
         <div class="table-wrap">
           <table>
@@ -1506,6 +1601,7 @@ function renderMastersTab() {
             </label>
           </td>
           <td class="cell-center">
+            <button type="button" class="btn btn-sm" data-c-rename="${esc(c)}">名前変更</button>
             <button type="button" class="btn btn-sm btn-ghost" style="color:var(--danger);" data-c-del="${esc(c)}">削除</button>
           </td>
         </tr>`;
@@ -1650,23 +1746,50 @@ function renderMastersTab() {
       const norm = normalizeTimeInput(e.target.value);
       e.target.value = norm;
       store.mutate((s) => {
-        s.startTimes[ui.ref001Pattern][c] = s.startTimes[ui.ref001Pattern][c] || { start2: '', start3: '' };
-        s.startTimes[ui.ref001Pattern][c][f] = norm;
-      });
+        const stMap = ensureMonthStartTimes(s, ui.ym);
+        stMap[ui.ref001Pattern][c] = stMap[ui.ref001Pattern][c] || { start2: '', start3: '' };
+        stMap[ui.ref001Pattern][c][f] = norm;
+      }, ui.ym);
     });
+    const btnCopyToPat1 = document.getElementById('btn-copy-to-pat1');
+    if (btnCopyToPat1) {
+      btnCopyToPat1.onclick = () => {
+        const srcPat = ui.ref001Pattern;
+        if (!confirm(`${ymLabel} の「パターン ${srcPat}」の内容を「パターン 1」にコピー（上書き）しますか？`)) return;
+        store.mutate((s) => {
+          const stMap = ensureMonthStartTimes(s, ui.ym);
+          stMap['1'] = JSON.parse(JSON.stringify(stMap[srcPat] || {}));
+        }, ui.ym);
+        showToast(`${ymLabel} のパターン ${srcPat} を パターン 1 にコピーしました`);
+      };
+    }
+    document.getElementById('btn-copy-prev-ref1').onclick = async () => {
+      const prevYm = shiftYearMonth(ui.ym, -1);
+      await store.ensureMonthLoaded(prevYm);
+      const prevST = getStartTimesForMonth(prevYm);
+      store.mutate((s) => {
+        s.months[ui.ym].startTimes = cloneStartTimes(prevST);
+      }, ui.ym);
+      showToast(`${prevYm} の参照001パターンを ${ui.ym} へコピーしました`);
+    };
     document.getElementById('btn-add-course').onclick = () => {
       const name = document.getElementById('new-course-name').value.trim();
       if (!name) return;
       store.mutate((s) => {
         if (!s.courseOrder.includes(name)) s.courseOrder.push(name);
+        const stMap = ensureMonthStartTimes(s, ui.ym);
         for (const p of ['1', '2', '3', '4']) {
-          s.startTimes[p][name] = s.startTimes[p][name] || { start2: '', start3: '' };
+          stMap[p][name] = stMap[p][name] || { start2: '', start3: '' };
         }
-      });
+      }, ui.ym);
       showToast(`コース「${name}」を追加しました`);
     };
     document.getElementById('btn-paste-ref001').onclick = openRef001PasteDialog;
   } else if (ui.masterSubTab === 'ref002') {
+    document.getElementById('input-ref002-label').onchange = (e) => {
+      const v = e.target.value.trim();
+      store.mutate((s) => { s.ref002Label = v; });
+    };
     document.getElementById('btn-paste-ref002').onclick = openRef002PasteDialog;
     document.getElementById('ref2-tbody').addEventListener('change', (e) => {
       const c = e.target.dataset.ref2;
@@ -1724,6 +1847,11 @@ function renderMastersTab() {
         const list = store.state.courseOrder || [];
         const idx = list.indexOf(downBtn.dataset.cDown);
         if (idx >= 0 && idx < list.length - 1) moveCourseToIndex(downBtn.dataset.cDown, idx + 1);
+        return;
+      }
+      const renameBtn = e.target.closest('[data-c-rename]');
+      if (renameBtn) {
+        openCourseRenameDialog(renameBtn.dataset.cRename);
         return;
       }
       const delBtn = e.target.closest('[data-c-del]');
@@ -1932,10 +2060,140 @@ function renderMastersTab() {
   }
 }
 
-function openRef001PasteDialog() {
-  dialogTitle.textContent = '参照001（出社時刻）一括貼り付け';
+function openCourseRenameDialog(oldName) {
+  dialogTitle.textContent = `コース名を変更（${oldName}）`;
   dialogBody.innerHTML = `
-    <p class="hint">スプレッドシートの「参照001」から <strong>1パターン分（3列：コース・2便出社・3便出社）</strong> または <strong>全4パターン横並び（12列：A5:L...）</strong> をコピーして貼り付けてください。</p>
+    <p class="hint">マスタ（全月の参照001・参照002・コース設定・対応コース判定）および、登録済みの全月の「実績用シフト」に入力されている <strong>${esc(oldName)}</strong> を一括で新しいコース名へ変更します。</p>
+    <label style="display:flex;flex-direction:column;gap:6px;font-weight:600;font-size:13px;">
+      新しいコース名:
+      <input type="text" id="input-rename-course" value="${esc(oldName)}" />
+    </label>
+    <p id="rename-course-err" class="auth-error hidden" style="margin:0;"></p>
+  `;
+  dialogFooter.innerHTML = `
+    <button class="btn" value="cancel">キャンセル</button>
+    <button class="btn btn-primary" id="btn-confirm-rename-course" type="button">変更する</button>
+  `;
+  appDialog.showModal();
+
+  const inputEl = document.getElementById('input-rename-course');
+  const errEl = document.getElementById('rename-course-err');
+  inputEl.focus();
+  inputEl.select();
+
+  const applyRename = async () => {
+    const newName = inputEl.value.trim();
+    errEl.classList.add('hidden');
+    if (!newName) {
+      errEl.textContent = '新しいコース名を入力してください。';
+      errEl.classList.remove('hidden');
+      return;
+    }
+    if (newName === oldName) {
+      appDialog.close();
+      return;
+    }
+    if ((store.state.courseOrder || []).includes(newName)) {
+      errEl.textContent = `コース「${newName}」はすでに存在します。別の名前を入力してください。`;
+      errEl.classList.remove('hidden');
+      return;
+    }
+
+    // クラウド上の全月データを読み込んで漏れなく一括置換
+    const allMonthKeys = Array.from(
+      new Set([...(store.state.monthList || []), ...Object.keys(store.state.months || {})])
+    );
+    for (const ym of allMonthKeys) {
+      await store.ensureMonthLoaded(ym);
+    }
+
+    let replacedShifts = 0;
+    const touchedMonths = [];
+
+    store.mutate((s) => {
+      // 1. courseOrder
+      s.courseOrder = (s.courseOrder || []).map((c) => (c === oldName ? newName : c));
+
+      // 2. courseSettings
+      if (s.courseSettings && Object.prototype.hasOwnProperty.call(s.courseSettings, oldName)) {
+        s.courseSettings[newName] = s.courseSettings[oldName];
+        delete s.courseSettings[oldName];
+      }
+
+      // 3. 共通 startTimes
+      for (const p of ['1', '2', '3', '4']) {
+        if (s.startTimes?.[p] && Object.prototype.hasOwnProperty.call(s.startTimes[p], oldName)) {
+          s.startTimes[p][newName] = s.startTimes[p][oldName];
+          delete s.startTimes[p][oldName];
+        }
+      }
+
+      // 4. prevMonthAvg (参照002)
+      if (s.prevMonthAvg && Object.prototype.hasOwnProperty.call(s.prevMonthAvg, oldName)) {
+        s.prevMonthAvg[newName] = s.prevMonthAvg[oldName];
+        delete s.prevMonthAvg[oldName];
+      }
+
+      // 5. eligibleCoursesRef
+      if (Array.isArray(s.eligibleCoursesRef)) {
+        s.eligibleCoursesRef.forEach((item) => {
+          if (item.course === oldName) item.course = newName;
+        });
+      }
+
+      // 6. 全月の startTimes および shifts を置換
+      for (const ym of Object.keys(s.months || {})) {
+        const m = s.months[ym];
+        let changed = false;
+        if (m.startTimes) {
+          for (const p of ['1', '2', '3', '4']) {
+            if (m.startTimes[p] && Object.prototype.hasOwnProperty.call(m.startTimes[p], oldName)) {
+              m.startTimes[p][newName] = m.startTimes[p][oldName];
+              delete m.startTimes[p][oldName];
+              changed = true;
+            }
+          }
+        }
+        if (m.shifts) {
+          for (const sid of Object.keys(m.shifts)) {
+            const stShifts = m.shifts[sid];
+            for (const dKey of Object.keys(stShifts || {})) {
+              if (stShifts[dKey] === oldName) {
+                stShifts[dKey] = newName;
+                replacedShifts++;
+                changed = true;
+              }
+            }
+          }
+        }
+        if (changed) touchedMonths.push(ym);
+      }
+    });
+
+    // 変更があった全月を確実に保存
+    if (touchedMonths.length > 0) {
+      await store.flushSave(touchedMonths);
+    }
+
+    appDialog.close();
+    showToast(`コース「${oldName}」を「${newName}」に変更しました（シフト置換: ${replacedShifts}件）`);
+  };
+
+  document.getElementById('btn-confirm-rename-course').onclick = applyRename;
+  inputEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      applyRename();
+    }
+  });
+}
+
+function openRef001PasteDialog() {
+  const activeM = getActiveMonth();
+  const ymLabel = `${activeM.year}年${activeM.month}月`;
+  dialogTitle.textContent = `参照001（${ymLabel} の出社時刻）一括貼り付け`;
+  dialogBody.innerHTML = `
+    <p class="hint"><strong>${ymLabel}</strong> 専用の出社時刻として反映します。スプレッドシートの「参照001」から <strong>1パターン分（3列：コース・2便出社・3便出社）</strong> または <strong>全4パターン横並び（12列：A5:L...）</strong> をコピーして貼り付けてください。</p>
     <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;">
       3列貼り付け時の反映先:
       <select id="paste-ref1-pat">
@@ -1957,6 +2215,7 @@ function openRef001PasteDialog() {
     let updated = 0;
 
     store.mutate((s) => {
+      const stMap = ensureMonthStartTimes(s, ui.ym);
       for (const line of lines) {
         const cols = line.split('\t').map((c) => c.trim());
         // 見出し行をスキップ
@@ -1971,8 +2230,8 @@ function openRef001PasteDialog() {
             const t3 = cols[idx * 3 + 2] || '';
             if (!cName || /^[1-4]$/.test(cName)) continue;
             if (!s.courseOrder.includes(cName)) s.courseOrder.push(cName);
-            s.startTimes[pat] = s.startTimes[pat] || {};
-            s.startTimes[pat][cName] = {
+            stMap[pat] = stMap[pat] || {};
+            stMap[pat][cName] = {
               start2: normalizeTimeInput(t2),
               start3: normalizeTimeInput(t3),
             };
@@ -1985,23 +2244,23 @@ function openRef001PasteDialog() {
           const t2 = cols[1] || '';
           const t3 = cols[2] || '';
           if (!s.courseOrder.includes(cName)) s.courseOrder.push(cName);
-          s.startTimes[targetPat] = s.startTimes[targetPat] || {};
-          s.startTimes[targetPat][cName] = {
+          stMap[targetPat] = stMap[targetPat] || {};
+          stMap[targetPat][cName] = {
             start2: normalizeTimeInput(t2),
             start3: normalizeTimeInput(t3),
           };
           updated++;
         }
       }
-    });
+    }, ui.ym);
 
     appDialog.close();
-    showToast(`参照001を ${updated}件 反映しました`);
+    showToast(`${ymLabel} の参照001を ${updated}件 反映しました`);
   };
 }
 
 function openRef002PasteDialog() {
-  dialogTitle.textContent = '参照002（先月実績平均）一括貼り付け';
+  dialogTitle.textContent = '参照002（基準実績平均）一括貼り付け';
   dialogBody.innerHTML = `
     <p class="hint">スプレッドシートの「参照002」から <strong>4列（コース・2便3便Ave・拘束Ave・退社Ave）</strong> をコピーして貼り付けてください。</p>
     <textarea id="paste-ref2-text" rows="10" placeholder="A&#9;12:21:28&#9;14:30:38&#9;17:10:38&#10;B&#9;12:10:26&#9;13:55:18&#9;16:35:18&#10;..."></textarea>

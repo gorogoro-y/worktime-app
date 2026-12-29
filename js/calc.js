@@ -86,6 +86,19 @@ export function getWeekdayJa(year, month, day) {
 }
 
 /**
+ * コースの出社時刻から便区分を自動判定
+ * @returns {'2+3便'|'2便のみ'|'3便のみ'|'未設定'}
+ */
+export function getCourseRouteType(start2, start3) {
+  const s2 = typeof start2 === 'number' ? start2 : parseTimeToSec(start2);
+  const s3 = typeof start3 === 'number' ? start3 : parseTimeToSec(start3);
+  if (s2 !== null && s3 !== null) return '2+3便';
+  if (s2 !== null) return '2便のみ';
+  if (s3 !== null) return '3便のみ';
+  return '未設定';
+}
+
+/**
  * 1人×1日分の詳細計算（スプレッドシート「実績入力」の1日ブロックに完全準拠）
  *
  * @param {object} params
@@ -97,10 +110,39 @@ export function getWeekdayJa(year, month, day) {
  */
 export function calcDayRow({ course, pattern, record = {}, startTimes = {}, prevMonthAvg = {} }) {
   const patMap = startTimes[String(pattern || '1')] || {};
-  const courseStart = course ? patMap[course] || null : null;
+  const trimmedCourse = (course || '').trim();
+  const exactCourseStart = trimmedCourse ? patMap[trimmedCourse] || null : null;
 
-  const start2 = courseStart ? parseTimeToSec(courseStart.start2) : null;
-  const start3 = courseStart ? parseTimeToSec(courseStart.start3) : null;
+  let start2 = exactCourseStart ? parseTimeToSec(exactCourseStart.start2) : null;
+  let start3 = exactCourseStart ? parseTimeToSec(exactCourseStart.start3) : null;
+  let courseKind = exactCourseStart ? 'registered' : 'none'; // registered | combo | custom | none
+
+  // 1) "/" 区切りの変則組み合わせ（例: A/E = Aの2便 + Eの3便）を自動解決
+  if (!exactCourseStart && trimmedCourse.includes('/')) {
+    const [c2, c3] = trimmedCourse.split('/').map((s) => s.trim());
+    const s2 = c2 && patMap[c2] ? parseTimeToSec(patMap[c2].start2) : null;
+    const s3 = c3 && patMap[c3] ? parseTimeToSec(patMap[c3].start3) : null;
+    if (s2 !== null || s3 !== null) {
+      start2 = s2;
+      start3 = s3;
+      courseKind = 'combo';
+    }
+  }
+
+  // 2) マスタ未登録の特殊コース（例: 臨時 等）
+  if (trimmedCourse && courseKind === 'none') {
+    courseKind = 'custom';
+  }
+
+  // 手入力の出社時刻（特殊コース用・または上書き）
+  const customStart2 = parseTimeToSec(record.customStart2);
+  const customStart3 = parseTimeToSec(record.customStart3);
+  const hasCustomStart = customStart2 !== null || customStart3 !== null;
+  if (customStart2 !== null) start2 = customStart2;
+  if (customStart3 !== null) start3 = customStart3;
+
+  // 未登録特殊コースで手入力出社を使う場合は +10分/+20分 の自動加算を行わない
+  const skipAutoAdd = courseKind === 'custom' && hasCustomStart;
 
   const preStart = parseTimeToSec(record.preStart);
   const preEnd = parseTimeToSec(record.preEnd);
@@ -119,9 +161,9 @@ export function calcDayRow({ course, pattern, record = {}, startTimes = {}, prev
   const actualStart2 = end2 !== null && start2 !== null ? start2 - early2 : null;
   const actualStart3 = end3 !== null && start3 !== null ? start3 - early3 : null;
 
-  // 2退社実際 / 3退社実際: +00:10 / +00:20
-  const actualEnd2 = end2 !== null ? end2 + 600 : null;
-  const actualEnd3 = end3 !== null ? end3 + 1200 : null;
+  // 2退社実際 / 3退社実際: 通常 +00:10 / +00:20（未登録特殊コースの手入力時は加算なし）
+  const actualEnd2 = end2 !== null ? end2 + (skipAutoAdd ? 0 : 600) : null;
+  const actualEnd3 = end3 !== null ? end3 + (skipAutoAdd ? 0 : 1200) : null;
 
   // 2便 / 3便 実働
   const dur2 = end2 !== null && actualStart2 !== null ? actualEnd2 - actualStart2 : null;
@@ -213,7 +255,11 @@ export function calcDayRow({ course, pattern, record = {}, startTimes = {}, prev
   const finishDiff = actualEnd3 !== null && refFinishSec !== null ? actualEnd3 - refFinishSec : null;
 
   return {
-    course: course || '',
+    course: trimmedCourse,
+    courseKind,
+    hasCustomStart,
+    skipAutoAdd,
+    routeType: getCourseRouteType(start2, start3),
     overtimeRule: (record.overtimeRule || '').trim(),
     start2,
     start3,
@@ -362,22 +408,22 @@ export function calcMonth({
         finishDiffCount++;
       }
 
-      // 時間外摘要集計（配外洗車除を対象）
-      if ((row.extraNoWash !== null && row.extraNoWash > 0) || row.overtimeRule) {
-        const label = row.overtimeRule || '（摘要未入力）';
-        const sec = row.extraNoWash !== null && row.extraNoWash > 0 ? row.extraNoWash : 0;
-        if (sec > 0 || row.overtimeRule) {
-          let entry = overtimeMap.get(label);
-          if (!entry) {
-            entry = { label, count: 0, totalSec: 0, byStaff: {} };
-            overtimeMap.set(label, entry);
-          }
-          entry.count++;
-          entry.totalSec += sec;
-          if (!entry.byStaff[st.id]) entry.byStaff[st.id] = { count: 0, totalSec: 0 };
-          entry.byStaff[st.id].count++;
-          entry.byStaff[st.id].totalSec += sec;
+      // 時間外摘要集計（通常は配外洗車除を対象。未登録特殊コースの手入力実績はコース名で配送時間も合算）
+      const customCourseSec = row.skipAutoAdd && row.dur23 !== null ? row.dur23 : 0;
+      const otSec = (row.extraNoWash !== null && row.extraNoWash > 0 ? row.extraNoWash : 0) + customCourseSec;
+      const otLabel = row.overtimeRule || (row.skipAutoAdd && row.course ? row.course : '');
+      if (otSec > 0 || otLabel) {
+        const label = otLabel || '（摘要未入力）';
+        let entry = overtimeMap.get(label);
+        if (!entry) {
+          entry = { label, count: 0, totalSec: 0, byStaff: {} };
+          overtimeMap.set(label, entry);
         }
+        entry.count++;
+        entry.totalSec += otSec;
+        if (!entry.byStaff[st.id]) entry.byStaff[st.id] = { count: 0, totalSec: 0 };
+        entry.byStaff[st.id].count++;
+        entry.byStaff[st.id].totalSec += otSec;
       }
     }
 
@@ -416,10 +462,11 @@ export function calcMonth({
       // その日に当該コースを除外なしで担当した全実績を集計（通常1日1名）
       for (const st of staffList) {
         const row = matrix[st.id][dKey];
-        if (row && row.course === c && !row.exclude && row.dur23 !== null) {
+        if (row && row.courseKind === 'registered' && row.course === c && !row.exclude && row.dur23 !== null) {
           dur23List.push(row.dur23);
           if (row.simpleBind !== null) simpleBindList.push(row.simpleBind);
-          if (row.actualEnd3 !== null) actualEnd3List.push(row.actualEnd3);
+          const fin = row.actualEnd3 !== null ? row.actualEnd3 : row.actualEnd2;
+          if (fin !== null) actualEnd3List.push(fin);
         }
       }
     }
