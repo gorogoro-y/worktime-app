@@ -8,7 +8,7 @@ import {
   getWeekdayJa,
   normalizeTimeInput,
   parseTimeToSec,
-} from './calc.js';
+} from './calc.js?v=20270101-3';
 import {
   getAllowedEmail,
   isFirebaseConfigured,

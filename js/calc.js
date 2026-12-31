@@ -116,8 +116,10 @@ export function calcDayRow({ course, pattern, record = {}, startTimes = {}, prev
   let start2 = exactCourseStart ? parseTimeToSec(exactCourseStart.start2) : null;
   let start3 = exactCourseStart ? parseTimeToSec(exactCourseStart.start3) : null;
   let courseKind = exactCourseStart ? 'registered' : 'none'; // registered | combo | custom | none
+  let comboLeft = '';
+  let comboRight = '';
 
-  // 1) "/" 区切りの変則組み合わせ（例: A/E = Aの2便 + Eの3便）を自動解決
+  // 1) "/" 区切りの変則組み合わせ（例: A/E = Aの2便 + Eの3便、BH1/M = BH1の2便 + Mの3便）を自動解決
   if (!exactCourseStart && trimmedCourse.includes('/')) {
     const [c2, c3] = trimmedCourse.split('/').map((s) => s.trim());
     const s2 = c2 && patMap[c2] ? parseTimeToSec(patMap[c2].start2) : null;
@@ -126,6 +128,8 @@ export function calcDayRow({ course, pattern, record = {}, startTimes = {}, prev
       start2 = s2;
       start3 = s3;
       courseKind = 'combo';
+      comboLeft = c2;
+      comboRight = c3;
     }
   }
 
@@ -257,6 +261,8 @@ export function calcDayRow({ course, pattern, record = {}, startTimes = {}, prev
   return {
     course: trimmedCourse,
     courseKind,
+    comboLeft,
+    comboRight,
     hasCustomStart,
     skipAutoAdd,
     routeType: getCourseRouteType(start2, start3),
@@ -449,24 +455,45 @@ export function calcMonth({
   }
 
   // コース別実績平均（今月の実績値：実績入力 71行目〜 相当、除外フラグを除外）
+  // 単独コース（2便のみ / 3便のみ）が "/" 組み合わせ（例: BH1/M）で使われた場合も、
+  // 当該便（2便のみは左側 dur2、3便のみは右側 dur3）として集計に含める。
   const courses = courseOrder.length > 0 ? courseOrder : Object.keys(prevMonthAvg);
+  const getCourseTypeInMaster = (courseName) => {
+    for (const p of ['1', '2', '3', '4']) {
+      const def = startTimes?.[p]?.[courseName];
+      if (def && (def.start2 || def.start3)) {
+        return getCourseRouteType(def.start2, def.start3);
+      }
+    }
+    return '未設定';
+  };
+
   const courseStats = {};
   for (const c of courses) {
     const dur23List = [];
     const simpleBindList = [];
     const actualEnd3List = [];
+    const cType = getCourseTypeInMaster(c);
 
     for (let d = 1; d <= daysInMonth; d++) {
       const dKey = String(d);
-      // スプレッドシートの XLOOKUP(1, (E3:E65=course)*(S3:S65=""), ...) 相当：
-      // その日に当該コースを除外なしで担当した全実績を集計（通常1日1名）
       for (const st of staffList) {
         const row = matrix[st.id][dKey];
-        if (row && row.course === c && !row.exclude && !row.skipAutoAdd && row.dur23 !== null) {
+        if (!row || row.exclude || row.skipAutoAdd) continue;
+
+        if (row.course === c && row.dur23 !== null) {
           dur23List.push(row.dur23);
           if (row.simpleBind !== null) simpleBindList.push(row.simpleBind);
           const fin = row.actualEnd3 !== null ? row.actualEnd3 : row.actualEnd2;
           if (fin !== null) actualEnd3List.push(fin);
+        } else if (cType === '2便のみ' && row.courseKind === 'combo' && row.comboLeft === c && row.dur2 !== null) {
+          dur23List.push(row.dur2);
+          simpleBindList.push(row.dur2);
+          if (row.actualEnd2 !== null) actualEnd3List.push(row.actualEnd2);
+        } else if (cType === '3便のみ' && row.courseKind === 'combo' && row.comboRight === c && row.dur3 !== null) {
+          dur23List.push(row.dur3);
+          simpleBindList.push(row.dur3);
+          if (row.actualEnd3 !== null) actualEnd3List.push(row.actualEnd3);
         }
       }
     }
