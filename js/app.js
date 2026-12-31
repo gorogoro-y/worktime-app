@@ -1048,9 +1048,14 @@ function renderIntervalTab() {
         : `<th class="cell-center">${esc(col.label)}</th>`
     );
 
+    const latestYm = appMonths.length > 0 && appMonths[appMonths.length - 1] > ui.ym
+      ? appMonths[appMonths.length - 1]
+      : ui.ym;
+    const reportStaff = getActiveStaff(latestYm);
+
     const colTotals = columns.map(() => 0);
 
-    const rows = staff
+    const rows = reportStaff
       .map((st, idx) => {
         const cells = columns.map((col, cIdx) => {
           if (col.type === 'hist') {
@@ -1082,7 +1087,10 @@ function renderIntervalTab() {
       <div class="card">
         <div class="card-header">
           <h2 class="card-title">【報告】前日から9時間未満 回数推移（時系列順）</h2>
-          <button type="button" class="btn btn-primary btn-sm" id="btn-copy-report">📋 報告表をコピー</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm" id="btn-paste-report-hist">📋 過去月データ貼り付け（氏名マッチ）</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-copy-report">📋 報告表をコピー</button>
+          </div>
         </div>
         <div class="table-wrap">
           <table>
@@ -1095,7 +1103,7 @@ function renderIntervalTab() {
 
     document.getElementById('btn-copy-report').onclick = () => {
       const head = ['氏名', ...columns.map((c) => c.label)].join('\t');
-      const body = staff.map((st) => {
+      const body = reportStaff.map((st) => {
         const vals = columns.map((col) => {
           if (col.type === 'hist') return hist[col.key]?.[st.id] ?? '';
           return appCalcMap[col.key].staffTotals[st.id]?.under9Count ?? '';
@@ -1105,6 +1113,7 @@ function renderIntervalTab() {
       const totalLine = ['総計', ...colTotals].join('\t');
       copyText([head, ...body, totalLine].join('\n'), '前日から報告用テーブル');
     };
+    document.getElementById('btn-paste-report-hist').onclick = openReportHistoryPasteDialog;
   } else if (ui.intervalSubTab === 'pace') {
     const items = staff.map((st, idx) => ({
       st,
@@ -2143,6 +2152,94 @@ function renderMastersTab() {
       showToast('初期データへリセットしました');
     };
   }
+}
+
+function openReportHistoryPasteDialog() {
+  dialogTitle.textContent = '過去月「9時間未満回数」一括貼り付け（氏名で自動マッチ）';
+  dialogBody.innerHTML = `
+    <p class="hint">スプレッドシートの「【報告】前日から報告用」から <strong>月見出し行（4月・5月…）とスタッフ行</strong> をコピーして下に貼り付けてください。<br>行番号ではなく <strong>氏名で自動照合</strong> して正しいスタッフに紐づけます（「合計」「総計」行は自動スキップ）。</p>
+    <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;">
+      <input type="checkbox" id="chk-replace-hist" checked />
+      既存の過去月データを一度クリアしてから置き換える（ズレ修復におすすめ）
+    </label>
+    <textarea id="paste-hist-text" rows="10" placeholder="&#9;4月&#9;5月&#9;6月&#9;...&#10;谷口リーダー&#9;3&#9;2&#9;2&#9;..."></textarea>
+  `;
+  dialogFooter.innerHTML = `
+    <button class="btn" value="cancel">キャンセル</button>
+    <button class="btn btn-primary" id="btn-apply-hist" type="button">反映する</button>
+  `;
+  appDialog.showModal();
+
+  document.getElementById('btn-apply-hist').onclick = () => {
+    const raw = document.getElementById('paste-hist-text').value;
+    const replaceAll = document.getElementById('chk-replace-hist').checked;
+    const lines = raw.split(/\r?\n/).filter((l) => l.trim() !== '');
+    if (lines.length < 2) {
+      alert('1行目に月見出し（4月, 5月...）、2行目以降にスタッフ行を含めて貼り付けてください。');
+      return;
+    }
+
+    // 見出し行を特定（「○月」や「YYYY/M」を含む最初の行）
+    let headerIdx = lines.findIndex((l) => l.split('\t').slice(1).some((c) => /\d+\s*月|^\d{4}[-/]\d{1,2}/.test(c.trim())));
+    if (headerIdx < 0) headerIdx = 0;
+
+    const headerCols = lines[headerIdx].split('\t').map((c) => c.trim());
+    const monthCols = []; // { colIdx, key }
+    for (let i = 1; i < headerCols.length; i++) {
+      if (headerCols[i]) {
+        const parsed = parseHistoryMonthKey(headerCols[i]);
+        const normKey = parsed.year < 9999 ? `${parsed.year}-${String(parsed.month).padStart(2, '0')}` : headerCols[i];
+        monthCols.push({ colIdx: i, key: normKey });
+      }
+    }
+    if (monthCols.length === 0) {
+      alert('月の見出し列が見つかりませんでした。');
+      return;
+    }
+
+    // 全スタッフ（退職済・入社前含む）を氏名（空白除去）でマップ化
+    const nameToId = new Map();
+    for (const st of store.state.staff || []) {
+      const k = st.name.replace(/\s+/g, '');
+      if (k) nameToId.set(k, st.id);
+    }
+
+    let matchedStaff = 0;
+    const unmatchedNames = [];
+
+    store.mutate((s) => {
+      if (replaceAll || !s.intervalHistory) s.intervalHistory = {};
+      for (const mc of monthCols) {
+        s.intervalHistory[mc.key] = s.intervalHistory[mc.key] || {};
+      }
+
+      for (let r = headerIdx + 1; r < lines.length; r++) {
+        const cols = lines[r].split('\t').map((c) => c.trim());
+        const rawName = cols[0] || '';
+        const keyName = rawName.replace(/\s+/g, '');
+        if (!keyName || keyName === '合計' || keyName === '総計' || keyName === '氏名') continue;
+
+        const sid = nameToId.get(keyName);
+        if (!sid) {
+          unmatchedNames.push(rawName);
+          continue;
+        }
+        matchedStaff++;
+        for (const mc of monthCols) {
+          const val = cols[mc.colIdx] ?? '';
+          if (val !== '' && !Number.isNaN(Number(val))) {
+            s.intervalHistory[mc.key][sid] = Number(val);
+          }
+        }
+      }
+    });
+
+    appDialog.close();
+    const msg = unmatchedNames.length > 0
+      ? `${matchedStaff}名分を氏名マッチで反映しました（未一致: ${unmatchedNames.join(', ')}）`
+      : `${matchedStaff}名分の過去月データを氏名マッチで正しく反映しました`;
+    showToast(msg);
+  };
 }
 
 function openCourseRenameDialog(oldName) {
