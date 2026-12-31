@@ -462,7 +462,7 @@ export function calcMonth({
       // その日に当該コースを除外なしで担当した全実績を集計（通常1日1名）
       for (const st of staffList) {
         const row = matrix[st.id][dKey];
-        if (row && row.courseKind === 'registered' && row.course === c && !row.exclude && row.dur23 !== null) {
+        if (row && row.course === c && !row.exclude && !row.skipAutoAdd && row.dur23 !== null) {
           dur23List.push(row.dur23);
           if (row.simpleBind !== null) simpleBindList.push(row.simpleBind);
           const fin = row.actualEnd3 !== null ? row.actualEnd3 : row.actualEnd2;
@@ -501,7 +501,11 @@ export function calcMonth({
  */
 export function calcNextDayEligibility(finishAvgSec, eligibleCoursesRef) {
   if (finishAvgSec === null || finishAvgSec === undefined) {
-    return { after9hSec: null, label: '' };
+    return { after9hSec: null, isSameDay: false, label: '' };
+  }
+  // 15:00より前に退社（例：2便のみコース）の場合は9時間後が当日のため翌日はすべてOK
+  if (finishAvgSec < 15 * 3600) {
+    return { after9hSec: finishAvgSec + 9 * 3600, isSameDay: true, label: 'すべてOK' };
   }
   // ="9:00:00"-("24:00:00"-E4) = E4 - 15:00:00
   const after9hSec = finishAvgSec - 15 * 3600;
@@ -510,13 +514,13 @@ export function calcNextDayEligibility(finishAvgSec, eligibleCoursesRef) {
     .filter((item) => item.sec !== null)
     .sort((a, b) => a.sec - b.sec);
 
-  if (parsed.length === 0) return { after9hSec, label: '該当なし' };
+  if (parsed.length === 0) return { after9hSec, isSameDay: false, label: '該当なし' };
   if (after9hSec <= parsed[0].sec) {
-    return { after9hSec, label: 'すべてOK' };
+    return { after9hSec, isSameDay: false, label: 'すべてOK' };
   }
   const match = parsed.find((item) => item.sec >= after9hSec);
   if (match) {
-    return { after9hSec, label: `${match.course}コース以降` };
+    return { after9hSec, isSameDay: false, label: `${match.course}コース以降` };
   }
-  return { after9hSec, label: '該当なし' };
+  return { after9hSec, isSameDay: false, label: '該当なし' };
 }

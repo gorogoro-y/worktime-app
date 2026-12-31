@@ -132,7 +132,7 @@ function ensureMonthStartTimes(state, ym) {
 
 function getRef002DisplayLabel() {
   const lbl = (store.state.ref002Label || '').trim();
-  return lbl ? `${lbl}（参照002）` : '基準実績（参照002）';
+  return lbl ? `${lbl}（基準実績平均）` : '基準実績平均';
 }
 
 function computeCurrentMonth() {
@@ -1412,12 +1412,16 @@ function renderCoursesTab() {
       const finSec = useCur ? cur.finishAvg : parseTimeToSec(p.finish);
       const elig = calcNextDayEligibility(finSec, refCourses);
 
+      const after9Disp = elig.after9hSec !== null
+        ? (elig.isSameDay ? `当日 ${formatSecHMS(elig.after9hSec)}` : formatSecHMS(elig.after9hSec))
+        : '—';
+
       return `<tr>
         <td class="sticky-col cell-center">${esc(c)}</td>
         <td class="mono cell-right">${formatSecHMS(w23Sec) || '—'}</td>
         <td class="mono cell-right">${formatSecHMS(bindSec) || '—'}</td>
         <td class="mono cell-right">${formatSecHMS(finSec) || '—'}</td>
-        <td class="mono cell-right">${elig.after9hSec !== null ? formatSecHMS(elig.after9hSec) : '—'}</td>
+        <td class="mono cell-right">${after9Disp}</td>
         <td class="${elig.label === 'すべてOK' ? 'cell-ok' : ''}">${esc(elig.label) || '—'}</td>
         <td class="mono cell-right cell-muted">${cur.count || 0}件</td>
       </tr>`;
@@ -1428,10 +1432,10 @@ function renderCoursesTab() {
     <div class="toolbar">
       <div class="toolbar-group">
         <button type="button" class="sub-tab ${ui.courseSource === 'prev' ? 'active' : ''}" id="btn-src-prev">${esc(getRef002DisplayLabel())}で判定</button>
-        <button type="button" class="sub-tab ${ui.courseSource === 'current' ? 'active' : ''}" id="btn-src-cur">今月実績（${calc.month}月）で判定</button>
+        <button type="button" class="sub-tab ${ui.courseSource === 'current' ? 'active' : ''}" id="btn-src-cur">今月の実質平均（${calc.month}月）で判定</button>
       </div>
       <div class="toolbar-group">
-        <button type="button" class="btn btn-primary btn-sm" id="btn-promote-avg">今月実績を「参照002（基準実績）」へ反映</button>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-promote-avg">今月の実質平均を「基準実績平均」へ反映</button>
       </div>
     </div>
 
@@ -1462,7 +1466,7 @@ function renderCoursesTab() {
   document.getElementById('btn-src-prev').onclick = () => { ui.courseSource = 'prev'; render(); };
   document.getElementById('btn-src-cur').onclick = () => { ui.courseSource = 'current'; render(); };
   document.getElementById('btn-promote-avg').onclick = () => {
-    if (!confirm(`${calc.year}年${calc.month}月のコース別実績平均を「参照002（基準実績）」へ上書き反映しますか？（実績件数が0のコースは既存値を維持します）`)) return;
+    if (!confirm(`${calc.year}年${calc.month}月のコース別実績平均を「基準実績平均」へ上書き反映しますか？（実績件数が0のコースは既存値を維持します）`)) return;
     store.mutate((s) => {
       s.ref002Label = `${calc.year}年${calc.month}月実績`;
       for (const c of courses) {
@@ -1476,7 +1480,7 @@ function renderCoursesTab() {
         }
       }
     });
-    showToast('今月実績を参照002へ反映しました');
+    showToast('今月の実質平均を「基準実績平均」へ反映しました');
   };
 }
 
@@ -1489,8 +1493,9 @@ function renderMastersTab() {
   const ymLabel = `${activeM.year}年${activeM.month}月`;
   const subTabs = `
     <div class="sub-tabs">
-      <button type="button" class="sub-tab ${ui.masterSubTab === 'ref001' ? 'active' : ''}" data-msub="ref001">参照001（${ymLabel}の出社時刻）</button>
-      <button type="button" class="sub-tab ${ui.masterSubTab === 'ref002' ? 'active' : ''}" data-msub="ref002">参照002（基準実績平均）</button>
+      <button type="button" class="sub-tab ${ui.masterSubTab === 'ref001' ? 'active' : ''}" data-msub="ref001">${ymLabel}の出社時刻</button>
+      <button type="button" class="sub-tab ${ui.masterSubTab === 'ref002' ? 'active' : ''}" data-msub="ref002">基準実績平均</button>
+      <button type="button" class="sub-tab ${ui.masterSubTab === 'currentAvg' ? 'active' : ''}" data-msub="currentAvg">今月の実質平均</button>
       <button type="button" class="sub-tab ${ui.masterSubTab === 'courses' ? 'active' : ''}" data-msub="courses">コース管理（${courseCount}件）</button>
       <button type="button" class="sub-tab ${ui.masterSubTab === 'staff' ? 'active' : ''}" data-msub="staff">スタッフ管理（${store.state.staff.length}名）</button>
       <button type="button" class="sub-tab ${ui.masterSubTab === 'backup' ? 'active' : ''}" data-msub="backup">バックアップ・初期化</button>
@@ -1569,12 +1574,56 @@ function renderMastersTab() {
       </div>
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">参照002：${esc(getRef002DisplayLabel())}（予測値・配送ペースの基準）</h2>
+          <h2 class="card-title">${esc(getRef002DisplayLabel())}（予測値・配送ペースの基準）</h2>
         </div>
         <div class="table-wrap">
           <table>
             <thead><tr><th class="sticky-col cell-center">コース</th><th class="cell-center">2便3便Ave</th><th class="cell-center">拘束Ave</th><th class="cell-center">退社Ave</th></tr></thead>
             <tbody id="ref2-tbody">${rows}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  } else if (ui.masterSubTab === 'currentAvg') {
+    const calc = computeCurrentMonth();
+    const list = store.state.courseOrder || [];
+    const rows = list
+      .map((c) => {
+        const cur = calc.courseStats[c] || { count: 0, work23Avg: null, bindAvg: null, finishAvg: null };
+        return `<tr>
+          <td class="sticky-col cell-center"><strong>${esc(c)}</strong></td>
+          <td class="mono cell-right">${formatSecHMS(cur.work23Avg) || '—'}</td>
+          <td class="mono cell-right">${formatSecHMS(cur.bindAvg) || '—'}</td>
+          <td class="mono cell-right">${formatSecHMS(cur.finishAvg) || '—'}</td>
+          <td class="mono cell-right cell-muted">${cur.count || 0}件</td>
+        </tr>`;
+      })
+      .join('');
+
+    bodyHtml = `
+      <div class="toolbar">
+        <div class="toolbar-group">
+          <strong>${ymLabel} のコース別実質平均</strong>
+          <span class="hint">選択中の月の実績から自動集計（除外フラグのある日は除外）。</span>
+        </div>
+        <div class="toolbar-group">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-copy-cur-avg">📋 スプレッドシート形式でコピー</button>
+          <button type="button" class="btn btn-sm" id="btn-promote-cur-avg">「基準実績平均」へ反映</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th class="sticky-col cell-center">コース</th>
+                <th class="cell-right">2便3便Ave</th>
+                <th class="cell-right">拘束Ave</th>
+                <th class="cell-right">退社Ave</th>
+                <th class="cell-right">対象件数</th>
+              </tr>
+            </thead>
+            <tbody>${rows}</tbody>
           </table>
         </div>
       </div>
@@ -1801,6 +1850,39 @@ function renderMastersTab() {
         s.prevMonthAvg[c][f] = v;
       });
     });
+  } else if (ui.masterSubTab === 'currentAvg') {
+    const calc = computeCurrentMonth();
+    const list = store.state.courseOrder || [];
+    document.getElementById('btn-copy-cur-avg').onclick = () => {
+      const head = ['コース', '2便3便Ave', '拘束Ave', '退社Ave'].join('\t');
+      const body = list.map((c) => {
+        const cur = calc.courseStats[c] || {};
+        return [
+          c,
+          formatSecHMS(cur.work23Avg) || '',
+          formatSecHMS(cur.bindAvg) || '',
+          formatSecHMS(cur.finishAvg) || '',
+        ].join('\t');
+      });
+      copyText([head, ...body].join('\n'), `${ymLabel}の実質平均（スプレッドシート形式）`);
+    };
+    document.getElementById('btn-promote-cur-avg').onclick = () => {
+      if (!confirm(`${ymLabel} の実質平均を「基準実績平均」へ上書き反映しますか？（対象件数が0のコースは既存値を維持します）`)) return;
+      store.mutate((s) => {
+        s.ref002Label = `${ymLabel}実績`;
+        for (const c of list) {
+          const cur = calc.courseStats[c];
+          if (cur && cur.count > 0) {
+            s.prevMonthAvg[c] = {
+              work23: formatSecHMS(cur.work23Avg),
+              bind: formatSecHMS(cur.bindAvg),
+              finish: formatSecHMS(cur.finishAvg),
+            };
+          }
+        }
+      });
+      showToast(`${ymLabel} の実質平均を「基準実績平均」へ反映しました`);
+    };
   } else if (ui.masterSubTab === 'courses') {
     const tbody = document.getElementById('course-manage-tbody');
 
@@ -1909,10 +1991,13 @@ function renderMastersTab() {
         if (!s.courseOrder.includes(name)) s.courseOrder.push(name);
         s.courseSettings = s.courseSettings || {};
         s.courseSettings[name] = { includeInCoursePage: inc };
+        const stMap = ensureMonthStartTimes(s, ui.ym);
         for (const p of ['1', '2', '3', '4']) {
+          s.startTimes[p] = s.startTimes[p] || {};
           s.startTimes[p][name] = s.startTimes[p][name] || { start2: '', start3: '' };
+          stMap[p][name] = stMap[p][name] || { start2: '', start3: '' };
         }
-      });
+      }, ui.ym);
       showToast(`コース「${name}」を追加しました`);
     };
   } else if (ui.masterSubTab === 'staff') {
@@ -2191,9 +2276,9 @@ function openCourseRenameDialog(oldName) {
 function openRef001PasteDialog() {
   const activeM = getActiveMonth();
   const ymLabel = `${activeM.year}年${activeM.month}月`;
-  dialogTitle.textContent = `参照001（${ymLabel} の出社時刻）一括貼り付け`;
+  dialogTitle.textContent = `${ymLabel}の出社時刻 一括貼り付け`;
   dialogBody.innerHTML = `
-    <p class="hint"><strong>${ymLabel}</strong> 専用の出社時刻として反映します。スプレッドシートの「参照001」から <strong>1パターン分（3列：コース・2便出社・3便出社）</strong> または <strong>全4パターン横並び（12列：A5:L...）</strong> をコピーして貼り付けてください。</p>
+    <p class="hint"><strong>${ymLabel}</strong> 専用の出社時刻として反映します。スプレッドシートから <strong>1パターン分（3列：コース・2便出社・3便出社）</strong> または <strong>全4パターン横並び（12列：A5:L...）</strong> をコピーして貼り付けてください。</p>
     <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;">
       3列貼り付け時の反映先:
       <select id="paste-ref1-pat">
@@ -2260,9 +2345,9 @@ function openRef001PasteDialog() {
 }
 
 function openRef002PasteDialog() {
-  dialogTitle.textContent = '参照002（基準実績平均）一括貼り付け';
+  dialogTitle.textContent = '基準実績平均 一括貼り付け';
   dialogBody.innerHTML = `
-    <p class="hint">スプレッドシートの「参照002」から <strong>4列（コース・2便3便Ave・拘束Ave・退社Ave）</strong> をコピーして貼り付けてください。</p>
+    <p class="hint">スプレッドシートから <strong>4列（コース・2便3便Ave・拘束Ave・退社Ave）</strong> をコピーして貼り付けてください。</p>
     <textarea id="paste-ref2-text" rows="10" placeholder="A&#9;12:21:28&#9;14:30:38&#9;17:10:38&#10;B&#9;12:10:26&#9;13:55:18&#9;16:35:18&#10;..."></textarea>
   `;
   dialogFooter.innerHTML = `
